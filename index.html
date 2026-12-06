@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>CZ Chat</title>
+    <meta name="description" content="Installable mobile-first messaging and voice/video calling app with Gmail OTP login and unique UID friend networking." />
+    <meta property="og:title" content="CZ Chat" />
+    <meta property="og:description" content="Installable mobile-first messaging and voice/video calling app with Gmail OTP login and unique UID friend networking." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0A0A0C" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="CZ Chat" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      window.__czDeferredPrompt = null;
+      window.__czAppInstalled = false;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__czDeferredPrompt = e;
+        window.dispatchEvent(new CustomEvent('cz-pwa-prompt-updated'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__czAppInstalled = true;
+        window.__czDeferredPrompt = null;
+        window.dispatchEvent(new CustomEvent('cz-pwa-prompt-updated'));
+      });
+    </script>
+  </head>
+  <body class="bg-[#FAFAFA] dark:bg-[#070709] text-[#0B0B0E] dark:text-[#FAFAFA] antialiased selection:bg-[#D4AF37]/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

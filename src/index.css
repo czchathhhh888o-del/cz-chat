@@ -1,0 +1,188 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  .font-mono-uid {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Luxury Black, Royal Gold & White Chat Wallpapers */
+.chat-wallpaper-light {
+  background-color: #f7f5f0;
+  background-image:
+    radial-gradient(at 15% 15%, rgba(212, 175, 55, 0.08) 0px, transparent 52%),
+    radial-gradient(at 86% 24%, rgba(154, 111, 7, 0.05) 0px, transparent 48%),
+    radial-gradient(rgba(11, 11, 14, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+.chat-wallpaper-dark {
+  background-color: #08080b;
+  background-image:
+    radial-gradient(at 18% 12%, rgba(212, 175, 55, 0.1) 0px, transparent 52%),
+    radial-gradient(at 86% 28%, rgba(184, 134, 11, 0.07) 0px, transparent 48%),
+    radial-gradient(rgba(250, 250, 250, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+.chat-wallpaper-emerald-light {
+  background-color: #fef9e7;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(212, 175, 55, 0.16) 0px, transparent 55%),
+    radial-gradient(at 82% 80%, rgba(184, 134, 11, 0.1) 0px, transparent 55%),
+    radial-gradient(rgba(11, 11, 14, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+.chat-wallpaper-emerald-dark {
+  background-color: #120e06;
+  background-image:
+    radial-gradient(at 20% 20%, rgba(212, 175, 55, 0.16) 0px, transparent 55%),
+    radial-gradient(at 85% 80%, rgba(243, 213, 120, 0.08) 0px, transparent 55%),
+    radial-gradient(rgba(248, 226, 148, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+.chat-wallpaper-slate-light {
+  background-color: #f4f4f6;
+  background-image:
+    radial-gradient(at 16% 20%, rgba(11, 11, 14, 0.06) 0px, transparent 52%),
+    radial-gradient(at 84% 78%, rgba(212, 175, 55, 0.07) 0px, transparent 52%),
+    radial-gradient(rgba(11, 11, 14, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+.chat-wallpaper-slate-dark {
+  background-color: #0b0b0f;
+  background-image:
+    radial-gradient(at 16% 20%, rgba(255, 255, 255, 0.05) 0px, transparent 52%),
+    radial-gradient(at 84% 78%, rgba(212, 175, 55, 0.08) 0px, transparent 52%),
+    radial-gradient(rgba(250, 250, 250, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+.chat-wallpaper-sand-light {
+  background-color: #fbf7ee;
+  background-image:
+    radial-gradient(at 20% 15%, rgba(212, 175, 55, 0.12) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(154, 111, 7, 0.07) 0px, transparent 52%),
+    radial-gradient(rgba(28, 25, 23, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+.chat-wallpaper-sand-dark {
+  background-color: #14110b;
+  background-image:
+    radial-gradient(at 20% 15%, rgba(212, 175, 55, 0.12) 0px, transparent 52%),
+    radial-gradient(at 85% 80%, rgba(243, 213, 120, 0.07) 0px, transparent 52%),
+    radial-gradient(rgba(250, 245, 235, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+/* Subtle architectural grid overlay for hero / welcome canvas */
+.cz-subtle-grid {
+  background-image:
+    linear-gradient(to right, rgba(212, 175, 55, 0.065) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(212, 175, 55, 0.065) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.dark .cz-subtle-grid {
+  background-image:
+    linear-gradient(to right, rgba(212, 175, 55, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(212, 175, 55, 0.055) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.3);
+  border-radius: 9999px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.55);
+}
+
+@keyframes typing-bounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  animation: typing-bounce 1.2s infinite ease-in-out;
+}
+.typing-dot-2 {
+  animation: typing-bounce 1.2s 0.16s infinite ease-in-out;
+}
+.typing-dot-3 {
+  animation: typing-bounce 1.2s 0.32s infinite ease-in-out;
+}
+
+@keyframes msg-flash {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0);
+  }
+  25%, 65% {
+    box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.65);
+  }
+}
+
+.msg-highlight-flash {
+  animation: msg-flash 1.6s ease-out;
+}
+
+@keyframes aurora-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(10px, -10px, 0) scale(1.04);
+  }
+}
+
+.aurora-drift {
+  animation: aurora-float 11s ease-in-out infinite;
+}
+
+.aurora-drift-slow {
+  animation: aurora-float 15s ease-in-out infinite reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-drift,
+  .aurora-drift-slow,
+  .typing-dot,
+  .typing-dot-2,
+  .typing-dot-3 {
+    animation: none;
+  }
+}

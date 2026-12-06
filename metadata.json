@@ -1,0 +1,11 @@
+{
+  "name": "Remix Remix Remix CZ Chat",
+  "description": "Installable mobile-first messaging and voice/video calling app with Gmail OTP login and unique UID friend networking.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
