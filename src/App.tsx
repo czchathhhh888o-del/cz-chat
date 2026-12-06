@@ -52,6 +52,7 @@ import { PlayStoreCenterModal } from './components/PlayStoreCenterModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { UpdatesTab } from './components/UpdatesTab';
+import firebaseConfig from '../firebase-applet-config.json';
 import {
   firebaseAuth,
   firestoreDb,
@@ -59,6 +60,10 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
+import {
+  isNativeAndroidAuthAvailable,
+  reauthenticateWithNativeGoogle,
+} from './lib/nativeGoogleAuth';
 import { formatChatTimestamp } from './lib/api';
 import {
   createCallSession,
@@ -1706,7 +1711,11 @@ export default function App() {
           ? String((err as { code?: string }).code)
           : '';
       if (code === 'auth/requires-recent-login') {
-        await reauthenticateWithPopup(currentUser, googleProvider);
+        if (isNativeAndroidAuthAvailable()) {
+          await reauthenticateWithNativeGoogle(currentUser, firebaseConfig);
+        } else {
+          await reauthenticateWithPopup(currentUser, googleProvider);
+        }
         await currentUser.delete();
       } else {
         throw err;

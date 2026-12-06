@@ -8,7 +8,12 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { firebaseAuth, googleProvider } from '../firebase';
+import {
+  isNativeAndroidAuthAvailable,
+  signInWithNativeGoogle,
+} from '../lib/nativeGoogleAuth';
 import { CZLogo } from './CZLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -64,6 +69,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         if (firebaseAuth.currentUser) {
           return;
         }
+      }
+      if (isNativeAndroidAuthAvailable()) {
+        const cred = await signInWithNativeGoogle(firebaseAuth, firebaseConfig);
+        if (cred.user && onRetrySync) {
+          await onRetrySync();
+        }
+        return;
       }
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
       if (cred.user && onRetrySync) {

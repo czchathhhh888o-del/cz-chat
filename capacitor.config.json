@@ -3,13 +3,7 @@
   "appName": "CZ Chat",
   "webDir": "dist",
   "server": {
-    "androidScheme": "https",
-    "allowNavigation": [
-      "*.firebaseapp.com",
-      "*.googleapis.com",
-      "accounts.google.com",
-      "*.google.com"
-    ]
+    "androidScheme": "https"
   },
   "android": {
     "backgroundColor": "#070709",
