@@ -31,6 +31,7 @@ const EXCLUDED_DIRS = new Set([
   '.gradle',
   'build',
   'signing-backup',
+  '.signing',
   'out-apk',
   'out-aab',
 ]);

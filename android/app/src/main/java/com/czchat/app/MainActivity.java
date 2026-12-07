@@ -11,6 +11,12 @@ import android.view.Window;
 import android.webkit.JavascriptInterface;
 import androidx.browser.customtabs.CustomTabsIntent;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,11 +28,15 @@ import java.util.Locale;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final int RC_GOOGLE_SIGN_IN = 9401;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ServerSocket authServerSocket;
     private Thread authServerThread;
     private volatile boolean authInProgress = false;
     private volatile boolean authCompleted = false;
+    private volatile boolean nativeSheetActive = false;
+    private String pendingFirebaseConfigJson = "{}";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -39,6 +49,16 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new NativeAuthBridge(), "CZNativeAuth");
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == RC_GOOGLE_SIGN_IN) {
+            nativeSheetActive = false;
+            handleNativeGoogleSignInResult(data);
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override
@@ -61,9 +81,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        if (authInProgress && !authCompleted) {
+        if (!nativeSheetActive && authInProgress && !authCompleted) {
             mainHandler.postDelayed(() -> {
-                if (authInProgress && !authCompleted) {
+                if (!nativeSheetActive && authInProgress && !authCompleted) {
                     authInProgress = false;
                     deliverAuthToWebView("{\"cancelled\":true}");
                     closeAuthServer();
@@ -86,7 +106,65 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void startGoogleSignIn(final String firebaseConfigJson) {
-            mainHandler.post(() -> launchLoopbackGoogleSignIn(firebaseConfigJson));
+            mainHandler.post(() -> beginGoogleSignIn(firebaseConfigJson));
+        }
+    }
+
+    private void beginGoogleSignIn(final String firebaseConfigJson) {
+        pendingFirebaseConfigJson = firebaseConfigJson != null ? firebaseConfigJson : "{}";
+        authCompleted = false;
+        authInProgress = false;
+
+        try {
+            JSONObject cfg = new JSONObject(pendingFirebaseConfigJson);
+            String webClientId = cfg.optString("oAuthClientId", "").trim();
+            if (!webClientId.isEmpty()) {
+                nativeSheetActive = true;
+                GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(webClientId)
+                    .requestEmail()
+                    .build();
+                GoogleSignInClient client = GoogleSignIn.getClient(MainActivity.this, gso);
+                client.signOut().addOnCompleteListener(task -> {
+                    try {
+                        startActivityForResult(client.getSignInIntent(), RC_GOOGLE_SIGN_IN);
+                    } catch (Exception ex) {
+                        nativeSheetActive = false;
+                        launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
+                    }
+                });
+                return;
+            }
+        } catch (Exception ignored) {
+            nativeSheetActive = false;
+        }
+
+        launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
+    }
+
+    private void handleNativeGoogleSignInResult(Intent data) {
+        try {
+            Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            String idToken = account != null ? account.getIdToken() : null;
+            if (idToken != null && !idToken.isEmpty()) {
+                JSONObject ok = new JSONObject();
+                ok.put("idToken", idToken);
+                deliverAuthToWebView(ok.toString());
+                return;
+            }
+            launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
+        } catch (ApiException ex) {
+            int code = ex.getStatusCode();
+            // 12501 = user cancelled, 16 = cancelled
+            if (code == 12501 || code == 16) {
+                deliverAuthToWebView("{\"cancelled\":true}");
+                return;
+            }
+            // DEVELOPER_ERROR (10) or Play Services fallback -> seamless Custom Tabs auth
+            launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
+        } catch (Exception ex) {
+            launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
         }
     }
 
@@ -160,88 +238,97 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    private void runAuthHttpServer(ServerSocket server, String htmlPage) {
+    private void runAuthHttpServer(final ServerSocket server, final String htmlPage) {
         while (!server.isClosed()) {
-            try (Socket client = server.accept()) {
-                client.setSoTimeout(10000);
-                InputStream in = client.getInputStream();
-                OutputStream out = client.getOutputStream();
-
-                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
-                int prev3 = 0, prev2 = 0, prev1 = 0, b;
-                while ((b = in.read()) != -1) {
-                    headerBuf.write(b);
-                    if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
-                        break;
-                    }
-                    prev3 = prev2;
-                    prev2 = prev1;
-                    prev1 = b;
-                    if (headerBuf.size() > 32768) {
-                        break;
-                    }
-                }
-
-                String headerText = headerBuf.toString(StandardCharsets.US_ASCII.name());
-                if (headerText.isEmpty()) {
-                    continue;
-                }
-
-                String[] lines = headerText.split("\r\n");
-                String requestLine = lines.length > 0 ? lines[0] : "";
-                String[] parts = requestLine.split(" ");
-                String method = parts.length > 0 ? parts[0].toUpperCase(Locale.US) : "GET";
-                String reqPath = parts.length > 1 ? parts[1] : "/";
-
-                int contentLength = 0;
-                for (int i = 1; i < lines.length; i++) {
-                    String lower = lines[i].toLowerCase(Locale.US);
-                    if (lower.startsWith("content-length:")) {
-                        try {
-                            contentLength = Integer.parseInt(lines[i].substring(15).trim());
-                        } catch (NumberFormatException ignored) {
-                        }
-                    }
-                }
-
-                byte[] bodyBytes = new byte[Math.max(0, Math.min(contentLength, 65536))];
-                int readTotal = 0;
-                while (readTotal < bodyBytes.length) {
-                    int n = in.read(bodyBytes, readTotal, bodyBytes.length - readTotal);
-                    if (n == -1) break;
-                    readTotal += n;
-                }
-                String bodyText = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
-
-                if ("OPTIONS".equals(method)) {
-                    writeHttpResponse(out, 204, "text/plain", new byte[0]);
-                } else if ("POST".equals(method) && reqPath.startsWith("/complete")) {
-                    writeHttpResponse(
-                        out,
-                        200,
-                        "application/json; charset=utf-8",
-                        "{\"ok\":true}".getBytes(StandardCharsets.UTF_8)
-                    );
-                    authCompleted = true;
-                    authInProgress = false;
-                    deliverAuthToWebView(bodyText.isEmpty() ? "{\"error\":\"Empty auth response.\"}" : bodyText);
-                    closeAuthServer();
-                    break;
-                } else if ("GET".equals(method) && (reqPath.startsWith("/auth") || "/".equals(reqPath))) {
-                    writeHttpResponse(
-                        out,
-                        200,
-                        "text/html; charset=utf-8",
-                        htmlPage.getBytes(StandardCharsets.UTF_8)
-                    );
-                } else {
-                    writeHttpResponse(out, 204, "text/plain", new byte[0]);
-                }
+            try {
+                final Socket client = server.accept();
+                Thread worker = new Thread(() -> handleAuthClient(client, htmlPage), "cz-auth-conn");
+                worker.setDaemon(true);
+                worker.start();
             } catch (Exception ignored) {
                 if (server.isClosed()) {
                     break;
                 }
             }
+        }
+    }
+
+    private void handleAuthClient(Socket client, String htmlPage) {
+        try (Socket sock = client) {
+            sock.setSoTimeout(5000);
+            InputStream in = sock.getInputStream();
+            OutputStream out = sock.getOutputStream();
+
+            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+            int prev3 = 0, prev2 = 0, prev1 = 0, b;
+            while ((b = in.read()) != -1) {
+                headerBuf.write(b);
+                if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                    break;
+                }
+                prev3 = prev2;
+                prev2 = prev1;
+                prev1 = b;
+                if (headerBuf.size() > 32768) {
+                    break;
+                }
+            }
+
+            String headerText = headerBuf.toString(StandardCharsets.US_ASCII.name());
+            if (headerText.isEmpty()) {
+                return;
+            }
+
+            String[] lines = headerText.split("\r\n");
+            String requestLine = lines.length > 0 ? lines[0] : "";
+            String[] parts = requestLine.split(" ");
+            String method = parts.length > 0 ? parts[0].toUpperCase(Locale.US) : "GET";
+            String reqPath = parts.length > 1 ? parts[1] : "/";
+
+            int contentLength = 0;
+            for (int i = 1; i < lines.length; i++) {
+                String lower = lines[i].toLowerCase(Locale.US);
+                if (lower.startsWith("content-length:")) {
+                    try {
+                        contentLength = Integer.parseInt(lines[i].substring(15).trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+
+            byte[] bodyBytes = new byte[Math.max(0, Math.min(contentLength, 65536))];
+            int readTotal = 0;
+            while (readTotal < bodyBytes.length) {
+                int n = in.read(bodyBytes, readTotal, bodyBytes.length - readTotal);
+                if (n == -1) break;
+                readTotal += n;
+            }
+            String bodyText = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
+
+            if ("OPTIONS".equals(method)) {
+                writeHttpResponse(out, 204, "text/plain", new byte[0]);
+            } else if ("POST".equals(method) && reqPath.startsWith("/complete")) {
+                writeHttpResponse(
+                    out,
+                    200,
+                    "application/json; charset=utf-8",
+                    "{\"ok\":true}".getBytes(StandardCharsets.UTF_8)
+                );
+                authCompleted = true;
+                authInProgress = false;
+                deliverAuthToWebView(bodyText.isEmpty() ? "{\"error\":\"Empty auth response.\"}" : bodyText);
+                closeAuthServer();
+            } else if ("GET".equals(method) && (reqPath.startsWith("/auth") || "/".equals(reqPath))) {
+                writeHttpResponse(
+                    out,
+                    200,
+                    "text/html; charset=utf-8",
+                    htmlPage.getBytes(StandardCharsets.UTF_8)
+                );
+            } else {
+                writeHttpResponse(out, 204, "text/plain", new byte[0]);
+            }
+        } catch (Exception ignored) {
         }
     }
 

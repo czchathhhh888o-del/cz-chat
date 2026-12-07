@@ -79,6 +79,8 @@ export const PlayStoreCenterModal: React.FC<PlayStoreCenterModalProps> = ({
   const [healthTwaConfigured, setHealthTwaConfigured] = useState(false);
   const [manifestOk, setManifestOk] = useState(false);
   const [swActive, setSwActive] = useState(false);
+  const [signingSha1, setSigningSha1] = useState('');
+  const [signingSha256, setSigningSha256] = useState('');
   const [ghToken, setGhToken] = useState('');
   const [ghRepoName, setGhRepoName] = useState('cz-chat');
   const [ghPushing, setGhPushing] = useState(false);
@@ -89,6 +91,8 @@ export const PlayStoreCenterModal: React.FC<PlayStoreCenterModalProps> = ({
     actionsUrl: string;
     repoUrl: string;
     filesUploaded: number;
+    sha1?: string;
+    signingSynced?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -99,6 +103,18 @@ export const PlayStoreCenterModal: React.FC<PlayStoreCenterModalProps> = ({
         if (!active || !data?.twa) return;
         if (data.twa.packageName) setPackageId(String(data.twa.packageName));
         setHealthTwaConfigured(Boolean(data.twa.assetLinksConfigured));
+      })
+      .catch(() => {});
+
+    fetch('/api/android-signing-info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.sha1) setSigningSha1(String(data.sha1));
+        if (data.sha256) {
+          setSigningSha256(String(data.sha256));
+          setSha256((curr) => curr || String(data.sha256));
+        }
       })
       .catch(() => {});
 
@@ -276,17 +292,22 @@ export const PlayStoreCenterModal: React.FC<PlayStoreCenterModalProps> = ({
         actionsUrl?: string;
         repoUrl?: string;
         filesUploaded?: number;
+        sha1?: string;
+        signingSynced?: boolean;
       };
       if (!res.ok || data.error || !data.actionsUrl) {
         throw new Error(data.error || 'Could not upload to GitHub.');
       }
       setGhToken('');
+      if (data.sha1) setSigningSha1(data.sha1);
       setGhResult({
         owner: data.owner || '',
         repo: data.repo || 'cz-chat',
         actionsUrl: data.actionsUrl,
         repoUrl: data.repoUrl || '',
         filesUploaded: data.filesUploaded || 0,
+        sha1: data.sha1,
+        signingSynced: data.signingSynced,
       });
     } catch (err) {
       setGhError(
@@ -638,6 +659,39 @@ export const PlayStoreCenterModal: React.FC<PlayStoreCenterModalProps> = ({
                   <span>Open GitHub Actions &amp; Download APK/AAB</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
+              </div>
+            )}
+
+            {(ghResult?.sha1 || signingSha1) && (
+              <div className="p-3 rounded-xl bg-[#141419] border border-[#D4AF37]/30 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-semibold text-[#F3D578] text-[11px]">
+                    Native In-App Google Picker (Zero Browser / Zero localhost)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('sha1', ghResult?.sha1 || signingSha1)}
+                    className="px-2.5 py-1 rounded-lg bg-[#D4AF37] text-[#09090B] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === 'sha1' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'sha1' ? 'SHA-1 Copied' : 'Copy SHA-1'}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] font-mono-uid text-neutral-300 break-all">
+                  {ghResult?.sha1 || signingSha1}
+                </p>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Add Android app <code className="text-white">com.czchat.app</code> with this SHA-1 in{' '}
+                  <a
+                    href="https://console.firebase.google.com/project/gen-lang-client-0441247016/settings/general"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#F3D578] underline"
+                  >
+                    Firebase Project Settings
+                  </a>{' '}
+                  for instant in-app Google popup (no browser bar). SHA-256: {signingSha256 ? `${signingSha256.slice(0, 17)}...` : 'ready'}
+                </p>
               </div>
             )}
 

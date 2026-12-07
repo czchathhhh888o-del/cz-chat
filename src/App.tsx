@@ -295,6 +295,32 @@ export default function App() {
     }
   };
 
+  const readCachedSelfUser = (uid: string): SelfUser | null => {
+    try {
+      const raw = localStorage.getItem(`cz_self_cache_${uid}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SelfUser;
+      if (parsed?.authUid === uid && parsed?.uid) {
+        return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  const writeCachedSelfUser = (profile: SelfUser | null, uid?: string) => {
+    try {
+      if (profile) {
+        localStorage.setItem(`cz_self_cache_${profile.authUid}`, JSON.stringify(profile));
+      } else if (uid) {
+        localStorage.removeItem(`cz_self_cache_${uid}`);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const syncAuthenticatedUser = useCallback(async (fbUser: import('firebase/auth').User | null) => {
     const auth = firebaseAuth;
     if (!auth) {
@@ -320,29 +346,40 @@ export default function App() {
 
     if (!fbUser.emailVerified || !fbUser.email) {
       setAuthError('A verified Google / Gmail account is required.');
+      writeCachedSelfUser(null, fbUser.uid);
       await signOut(auth).catch(() => {});
       setSelfUser(null);
       setBooting(false);
       return;
     }
 
+    const cached = readCachedSelfUser(fbUser.uid);
+    if (cached) {
+      setAuthError('');
+      setSelfUser(cached);
+      setBooting(false);
+    }
+
     try {
       setAuthError('');
       const profile = await ensureUserAccount(fbUser);
+      writeCachedSelfUser(profile);
       setSelfUser(profile);
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load your CZ Chat account.'
-      );
-      setSelfUser(null);
+      if (!cached) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your CZ Chat account.'
+        );
+        setSelfUser(null);
+      }
     } finally {
       setBooting(false);
     }
   }, []);
 
-  // Firebase Auth listener + redirect result + deterministic persistent UID bootstrap
+  // Firebase Auth listener + redirect result + instant cached profile boot
   useEffect(() => {
     const auth = firebaseAuth;
     if (!auth || !firestoreDb) {
@@ -350,11 +387,13 @@ export default function App() {
       return;
     }
 
-    void getRedirectResult(auth).catch((err: unknown) => {
-      if (err instanceof Error && err.message) {
-        setAuthError(err.message);
-      }
-    });
+    if (!isNativeAndroidAuthAvailable()) {
+      void getRedirectResult(auth).catch((err: unknown) => {
+        if (err instanceof Error && err.message) {
+          setAuthError(err.message);
+        }
+      });
+    }
 
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       void syncAuthenticatedUser(fbUser);
@@ -1692,6 +1731,11 @@ export default function App() {
     setShowSettings(false);
     setSelfUser(null);
     if (prevUser) {
+      try {
+        localStorage.removeItem(`cz_self_cache_${prevUser.authUid}`);
+      } catch {
+        // ignore
+      }
       await setPresence(prevUser, false);
     }
     if (firebaseAuth) {
@@ -1702,6 +1746,11 @@ export default function App() {
   const handleDeleteAccount = async () => {
     if (!selfUser || !firebaseAuth?.currentUser) return;
     const currentUser = firebaseAuth.currentUser;
+    try {
+      localStorage.removeItem(`cz_self_cache_${selfUser.authUid}`);
+    } catch {
+      // ignore
+    }
     await deleteMyAccountData(selfUser);
     try {
       await currentUser.delete();

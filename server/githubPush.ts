@@ -1,5 +1,7 @@
 import fs from 'fs';
+import sodium from 'libsodium-wrappers';
 import { collectProjectFiles } from './exportZip';
+import { getOrCreateSigningInfo } from './keystoreManager';
 
 interface GitHubPushOptions {
   token: string;
@@ -16,6 +18,9 @@ export interface GitHubPushResult {
   actionsUrl: string;
   filesUploaded: number;
   workflowDispatched: boolean;
+  sha1: string;
+  sha256: string;
+  signingSynced: boolean;
 }
 
 async function ghFetch<T>(
@@ -44,6 +49,60 @@ async function ghFetch<T>(
     }
   }
   return { status: res.status, data };
+}
+
+async function syncGitHubSigningSecrets(
+  owner: string,
+  repoName: string,
+  token: string,
+  rootDir: string
+): Promise<{ sha1: string; sha256: string; synced: boolean }> {
+  const signing = getOrCreateSigningInfo(rootDir);
+  try {
+    const keyRes = await ghFetch<{ key_id?: string; key?: string }>(
+      `https://api.github.com/repos/${owner}/${repoName}/actions/secrets/public-key`,
+      token
+    );
+    if (keyRes.status >= 400 || !keyRes.data.key || !keyRes.data.key_id) {
+      return { sha1: signing.sha1, sha256: signing.sha256, synced: false };
+    }
+
+    await sodium.ready;
+    const binKey = sodium.from_base64(
+      keyRes.data.key,
+      sodium.base64_variants.ORIGINAL
+    );
+
+    const secretsMap: Record<string, string> = {
+      ANDROID_KEYSTORE_BASE64: signing.keystoreBase64,
+      ANDROID_KEYSTORE_PASSWORD: signing.password,
+      ANDROID_KEY_ALIAS: signing.alias,
+      ANDROID_KEY_PASSWORD: signing.password,
+    };
+
+    for (const [name, value] of Object.entries(secretsMap)) {
+      const binSec = sodium.from_string(value);
+      const encryptedBytes = sodium.crypto_box_seal(binSec, binKey);
+      const encryptedValue = sodium.to_base64(
+        encryptedBytes,
+        sodium.base64_variants.ORIGINAL
+      );
+      await ghFetch(
+        `https://api.github.com/repos/${owner}/${repoName}/actions/secrets/${name}`,
+        token,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            encrypted_value: encryptedValue,
+            key_id: keyRes.data.key_id,
+          }),
+        }
+      );
+    }
+    return { sha1: signing.sha1, sha256: signing.sha256, synced: true };
+  } catch {
+    return { sha1: signing.sha1, sha256: signing.sha256, synced: false };
+  }
 }
 
 export async function pushProjectToGitHub(
@@ -133,7 +192,15 @@ export async function pushProjectToGitHub(
     throw new Error('Could not resolve target branch commit.');
   }
 
-  // 4. Upload all project files as Git blobs in safe parallel batches
+  // 4. Sync persistent release signing keystore secrets BEFORE pushing workflow
+  const signingSync = await syncGitHubSigningSecrets(
+    owner,
+    repoName,
+    token,
+    options.rootDir
+  );
+
+  // 5. Upload all project files as Git blobs in safe parallel batches
   const files = collectProjectFiles(options.rootDir);
   const treeItems: Array<{
     path: string;
@@ -176,7 +243,7 @@ export async function pushProjectToGitHub(
     treeItems.push(...uploaded);
   }
 
-  // 5. Create full Git tree and commit
+  // 6. Create full Git tree and commit
   const treeRes = await ghFetch<{ sha?: string; message?: string }>(
     `https://api.github.com/repos/${owner}/${repoName}/git/trees`,
     token,
@@ -203,7 +270,7 @@ export async function pushProjectToGitHub(
     {
       method: 'POST',
       body: JSON.stringify({
-        message: 'Deploy CZ Chat with Android APK & Play Store AAB workflow',
+        message: 'Deploy CZ Chat with Native Google Sign-In & Fast Boot APK',
         tree: treeRes.data.sha,
         parents: [baseCommitSha],
       }),
@@ -234,7 +301,7 @@ export async function pushProjectToGitHub(
     throw new Error(msg || 'Failed to push files to GitHub branch.');
   }
 
-  // 6. Push to main/master automatically triggers build-android.yml; dispatch only for other default branches
+  // 7. Push to main/master automatically triggers build-android.yml; dispatch only for other default branches
   let workflowDispatched = defaultBranch === 'main' || defaultBranch === 'master';
   if (!workflowDispatched) {
     try {
@@ -266,5 +333,8 @@ export async function pushProjectToGitHub(
     actionsUrl: `https://github.com/${owner}/${repoName}/actions`,
     filesUploaded: treeItems.length,
     workflowDispatched,
+    sha1: signingSync.sha1,
+    sha256: signingSync.sha256,
+    signingSynced: signingSync.synced,
   };
 }

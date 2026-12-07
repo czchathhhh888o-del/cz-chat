@@ -5,6 +5,7 @@ import http from 'http';
 import path from 'path';
 import { buildProjectZipBuffer } from './server/exportZip';
 import { pushProjectToGitHub } from './server/githubPush';
+import { getOrCreateSigningInfo } from './server/keystoreManager';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -55,6 +56,22 @@ app.get('/api/health', (_req: Request, res: Response) => {
       fingerprintCount: fingerprints.length,
     },
   });
+});
+
+app.get('/api/android-signing-info', (_req: Request, res: Response) => {
+  try {
+    const info = getOrCreateSigningInfo(process.cwd());
+    res.json({
+      packageName: ANDROID_PACKAGE_NAME,
+      sha1: info.sha1,
+      sha256: info.sha256,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : 'Unable to read signing info.',
+    });
+  }
 });
 
 app.get('/api/export-project-zip', (_req: Request, res: Response) => {

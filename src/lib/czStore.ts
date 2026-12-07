@@ -148,17 +148,14 @@ async function runEnsureUserAccount(user: User): Promise<SelfUser> {
   const emailRef = doc(db, 'email_accounts', emailKey);
 
   let existingEmailSnap;
-  try {
-    existingEmailSnap = await getDoc(emailRef);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `email_accounts/${emailKey}`);
-  }
-
   let existingUserSnap;
   try {
-    existingUserSnap = await getDoc(userRef);
+    [existingEmailSnap, existingUserSnap] = await Promise.all([
+      getDoc(emailRef),
+      getDoc(userRef),
+    ]);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+    handleFirestoreError(err, OperationType.GET, `email_accounts/${emailKey}`);
   }
 
   // Case 1 (Canonical Lock): This Gmail already owns a permanent CZ UID in email_accounts
@@ -207,7 +204,7 @@ async function runEnsureUserAccount(user: User): Promise<SelfUser> {
       }
 
       if (String(czData.ownerUid || '') === user.uid) {
-        await updateDoc(czRef, {
+        void updateDoc(czRef, {
           isOnline: true,
           lastSeen: serverTimestamp(),
           updatedAt: serverTimestamp(),
