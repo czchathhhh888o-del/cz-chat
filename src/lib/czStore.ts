@@ -16,8 +16,12 @@ import {
 } from 'firebase/firestore';
 import { firestoreDb, handleFirestoreError, OperationType } from '../firebase';
 import type {
+  BurnerUidItem,
   CallLogItem,
   ChatMessage,
+  ChatMessageType,
+  GroupChat,
+  GroupMessage,
   PublicUser,
   SelfUser,
   StatusItem,
@@ -104,9 +108,12 @@ export function mapCzDocToPublicUser(
     uid: String(data.czUid || ''),
     displayName: String(data.displayName || 'CZ User'),
     about: String(data.about || 'Hey there! I am using CZ Chat.'),
+    mood: String(data.mood || ''),
     avatarColor: String(data.avatarColor || '#008069'),
     avatarUrl: String(data.avatarUrl || ''),
     isOnline: Boolean(data.isOnline),
+    isBurner: Boolean(data.isBurner),
+    expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
     lastSeen: tsToMillis(data.lastSeen),
   };
 }
@@ -217,6 +224,7 @@ async function runEnsureUserAccount(user: User): Promise<SelfUser> {
         email: normalizedEmail,
         displayName: String(czData.displayName || 'CZ User'),
         about: String(czData.about || 'Hey there! I am using CZ Chat.'),
+        mood: String(czData.mood || ''),
         avatarColor: String(czData.avatarColor || pickAvatarColor(existingCzUid)),
         avatarUrl: String(czData.avatarUrl || ''),
         lastSeen: Date.now(),
@@ -319,6 +327,7 @@ async function runEnsureUserAccount(user: User): Promise<SelfUser> {
         email: normalizedEmail,
         displayName: String(czData.displayName || 'CZ User'),
         about: String(czData.about || 'Hey there! I am using CZ Chat.'),
+        mood: String(czData.mood || ''),
         avatarColor: String(czData.avatarColor || pickAvatarColor(czUid)),
         avatarUrl: String(czData.avatarUrl || ''),
         lastSeen: Date.now(),
@@ -459,11 +468,12 @@ export async function setPresence(
 
 export async function updateMyProfile(
   selfUser: SelfUser,
-  patch: { displayName: string; about: string; avatarUrl: string }
+  patch: { displayName: string; about: string; avatarUrl: string; mood?: string }
 ): Promise<SelfUser> {
   const db = requireDb();
   const displayName = patch.displayName.trim().slice(0, 40);
   const about = patch.about.trim().slice(0, 140);
+  const mood = (patch.mood !== undefined ? patch.mood : selfUser.mood || '').trim().slice(0, 60);
   const avatarUrl = patch.avatarUrl || '';
   if (!displayName) {
     throw new Error('Display name cannot be empty.');
@@ -476,6 +486,7 @@ export async function updateMyProfile(
     await updateDoc(doc(db, 'cz_uids', selfUser.uid), {
       displayName,
       about,
+      mood,
       avatarUrl,
       lastSeen: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -488,9 +499,60 @@ export async function updateMyProfile(
     ...selfUser,
     displayName,
     about,
+    mood,
     avatarUrl,
     lastSeen: Date.now(),
   };
+}
+
+export async function createBurnerCzUid(
+  selfUser: SelfUser,
+  label: string
+): Promise<BurnerUidItem> {
+  const db = requireDb();
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += UID_CHARS[Math.floor(Math.random() * UID_CHARS.length)];
+  }
+  const burnerCzUid = `CZ-B${code.slice(0, 5)}`;
+  const now = Date.now();
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+  const cleanLabel = label.trim().slice(0, 32) || 'Temporary Burner';
+
+  try {
+    await setDoc(doc(db, 'cz_uids', burnerCzUid), {
+      czUid: burnerCzUid,
+      ownerUid: selfUser.authUid,
+      displayName: selfUser.displayName.slice(0, 40),
+      about: `${cleanLabel} • Auto-expires in 24h`.slice(0, 140),
+      avatarColor: '#D4AF37',
+      avatarUrl: '',
+      isOnline: true,
+      isBurner: true,
+      expiresAt,
+      lastSeen: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `cz_uids/${burnerCzUid}`);
+  }
+
+  return {
+    czUid: burnerCzUid,
+    label: cleanLabel,
+    createdAt: now,
+    expiresAt,
+  };
+}
+
+export async function deleteBurnerCzUid(burnerCzUid: string): Promise<void> {
+  const db = requireDb();
+  try {
+    await deleteDoc(doc(db, 'cz_uids', burnerCzUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `cz_uids/${burnerCzUid}`);
+  }
 }
 
 export async function fetchCzProfileByCzUid(
@@ -786,14 +848,49 @@ export async function unblockUser(
   }
 }
 
+function todayDayString(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function defaultLabelForMessageType(type: Exclude<ChatMessageType, 'system'>): string {
+  switch (type) {
+    case 'image':
+      return 'Photo';
+    case 'audio':
+      return 'Voice message';
+    case 'view_once':
+      return 'View-once photo';
+    case 'doodle':
+      return 'Sketch doodle';
+    case 'poll':
+      return 'Poll';
+    case 'game':
+      return 'Mini-Game';
+    case 'nudge':
+      return 'Nudge!';
+    case 'sound':
+      return 'Sound effect';
+    case 'walkie':
+      return 'Walkie-Talkie';
+    default:
+      return 'Message';
+  }
+}
+
 export async function sendChatMessage(
   selfUser: SelfUser,
   peer: PublicUser,
   payload: {
-    type: 'text' | 'image' | 'audio';
+    type: Exclude<ChatMessageType, 'system'>;
     content: string;
     mediaData?: string;
+    meta?: string;
     replyToId?: string;
+    disappearSec?: number;
+    vanishMode?: boolean;
   }
 ): Promise<void> {
   const db = requireDb();
@@ -808,12 +905,12 @@ export async function sendChatMessage(
       : [peer.uid, selfUser.uid];
 
   const finalContent =
-    payload.content.trim().slice(0, 4000) ||
-    (payload.type === 'image' ? 'Photo' : 'Voice message');
+    payload.content.trim().slice(0, 4000) || defaultLabelForMessageType(payload.type);
   const mediaData = payload.mediaData || '';
   if (mediaData.length > 740_000) {
     throw new Error('Attachment is too large. Please choose a smaller file.');
   }
+  const meta = (payload.meta || '').slice(0, 15900);
 
   const msgId = crypto.randomUUID();
   const convRef = doc(db, 'conversations', convId);
@@ -825,6 +922,36 @@ export async function sendChatMessage(
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `conversations/${convId}`);
   }
+
+  const today = todayDayString(0);
+  const yesterday = todayDayString(-1);
+  let nextStreak = 1;
+  let effectiveDisappearSec = payload.disappearSec || 0;
+  let effectiveVanish = Boolean(payload.vanishMode);
+
+  if (convSnap.exists()) {
+    const cData = convSnap.data();
+    const prevDay = String(cData.streakDay || '');
+    const prevStreak = Number(cData.streakCount || 0);
+    if (prevDay === today) {
+      nextStreak = Math.max(1, prevStreak);
+    } else if (prevDay === yesterday) {
+      nextStreak = prevStreak + 1;
+    } else {
+      nextStreak = 1;
+    }
+    if (payload.disappearSec === undefined) {
+      effectiveDisappearSec = Number(cData.disappearSec || 0);
+    }
+    if (payload.vanishMode === undefined) {
+      effectiveVanish = Boolean(cData.vanishMode);
+    }
+  }
+
+  const ttlSec = effectiveVanish
+    ? Math.min(effectiveDisappearSec > 0 ? effectiveDisappearSec : 90, 90)
+    : effectiveDisappearSec;
+  const expiresAt = ttlSec > 0 ? Date.now() + ttlSec * 1000 : 0;
 
   const batch = writeBatch(db);
   if (!convSnap.exists()) {
@@ -842,6 +969,10 @@ export async function sendChatMessage(
       lastMessageSenderUid: selfUser.authUid,
       lastMessageStatus: 'sent',
       lastMessageDeleted: false,
+      disappearSec: effectiveDisappearSec,
+      vanishMode: effectiveVanish,
+      streakCount: 1,
+      streakDay: today,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -853,11 +984,13 @@ export async function sendChatMessage(
       lastMessageSenderUid: selfUser.authUid,
       lastMessageStatus: 'sent',
       lastMessageDeleted: false,
+      streakCount: nextStreak,
+      streakDay: today,
       updatedAt: serverTimestamp(),
     });
   }
 
-  batch.set(msgRef, {
+  const msgDoc: Record<string, unknown> = {
     id: msgId,
     senderUid: selfUser.authUid,
     receiverUid: peer.authUid,
@@ -874,7 +1007,11 @@ export async function sendChatMessage(
     starredByUids: [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (meta) msgDoc.meta = meta;
+  if (expiresAt > 0) msgDoc.expiresAt = expiresAt;
+
+  batch.set(msgRef, msgDoc);
 
   try {
     await batch.commit();
@@ -884,6 +1021,107 @@ export async function sendChatMessage(
       OperationType.CREATE,
       `conversations/${convId}/messages/${msgId}`
     );
+  }
+}
+
+export async function updateInteractiveMessageData(
+  convId: string,
+  messageId: string,
+  mediaData: string
+): Promise<void> {
+  const db = requireDb();
+  try {
+    await updateDoc(doc(db, 'conversations', convId, 'messages', messageId), {
+      mediaData: mediaData.slice(0, 740_000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `conversations/${convId}/messages/${messageId}`
+    );
+  }
+}
+
+export async function markViewOnceOpened(
+  convId: string,
+  messageId: string
+): Promise<void> {
+  const db = requireDb();
+  try {
+    await updateDoc(doc(db, 'conversations', convId, 'messages', messageId), {
+      content: 'Opened',
+      mediaData: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `conversations/${convId}/messages/${messageId}`
+    );
+  }
+}
+
+export async function updateConversationSettings(
+  selfUser: SelfUser,
+  peer: PublicUser,
+  patch: {
+    disappearSec?: number;
+    vanishMode?: boolean;
+    clearedBothAt?: number;
+  }
+): Promise<void> {
+  const db = requireDb();
+  const convId = pairId(selfUser.authUid, peer.authUid);
+  const convRef = doc(db, 'conversations', convId);
+  const [userA, userB] =
+    selfUser.authUid < peer.authUid
+      ? [selfUser.authUid, peer.authUid]
+      : [peer.authUid, selfUser.authUid];
+  const [userACzUid, userBCzUid] =
+    selfUser.authUid < peer.authUid
+      ? [selfUser.uid, peer.uid]
+      : [peer.uid, selfUser.uid];
+
+  try {
+    const snap = await getDoc(convRef);
+    if (!snap.exists()) {
+      await setDoc(convRef, {
+        id: convId,
+        userA,
+        userB,
+        userACzUid,
+        userBCzUid,
+        typingA: false,
+        typingB: false,
+        lastMessageId: '',
+        lastMessageText: '',
+        lastMessageType: 'none',
+        lastMessageSenderUid: '',
+        lastMessageStatus: 'sent',
+        lastMessageDeleted: false,
+        ...(patch.disappearSec !== undefined ? { disappearSec: patch.disappearSec } : {}),
+        ...(patch.vanishMode !== undefined ? { vanishMode: patch.vanishMode } : {}),
+        ...(patch.clearedBothAt !== undefined
+          ? { clearedBothAt: patch.clearedBothAt }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(convRef, {
+        ...(patch.disappearSec !== undefined ? { disappearSec: patch.disappearSec } : {}),
+        ...(patch.vanishMode !== undefined ? { vanishMode: patch.vanishMode } : {}),
+        ...(patch.clearedBothAt !== undefined
+          ? { clearedBothAt: patch.clearedBothAt, lastMessageText: 'Chat cleared' }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `conversations/${convId}`);
   }
 }
 
@@ -1127,7 +1365,12 @@ export async function fetchAllStatuses(
             authorName: String(r.authorName || 'Friend'),
             authorAvatarColor: String(r.authorAvatarColor || '#008069'),
             authorAvatarUrl: String(r.authorAvatarUrl || ''),
-            type: r.type === 'image' ? 'image' : 'text',
+            type:
+              r.type === 'image'
+                ? 'image'
+                : r.type === 'audio'
+                ? 'audio'
+                : 'text',
             content: String(r.content || ''),
             bgColor: String(r.bgColor || '#008069'),
             mediaData: String(r.mediaData || ''),
@@ -1151,7 +1394,7 @@ export async function fetchAllStatuses(
 export async function postNewStatus(
   selfUser: SelfUser,
   payload: {
-    type: 'text' | 'image';
+    type: 'text' | 'image' | 'audio';
     content: string;
     bgColor?: string;
     mediaData?: string;
@@ -1161,7 +1404,7 @@ export async function postNewStatus(
   const id = crypto.randomUUID();
   const expiresAt = Date.now() + 1000 * 60 * 60 * 24;
   if (payload.mediaData && payload.mediaData.length > 690_000) {
-    throw new Error('Status image is too large.');
+    throw new Error('Status attachment is too large.');
   }
 
   try {
@@ -1354,4 +1597,125 @@ export async function deleteMyAccountData(selfUser: SelfUser): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, `users/${selfUser.authUid}`);
   }
 }
+
+// --- UID-Only Group Chat Operations ---
+export async function createGroupChat(
+  selfUser: SelfUser,
+  payload: {
+    name: string;
+    description?: string;
+    members: PublicUser[];
+  }
+): Promise<GroupChat> {
+  const db = requireDb();
+  const groupId = crypto.randomUUID();
+  const cleanName = payload.name.trim().slice(0, 50);
+  if (!cleanName) throw new Error('Group name is required.');
+  const cleanDesc = (payload.description || '').trim().slice(0, 160);
+
+  const memberUids = Array.from(
+    new Set([selfUser.authUid, ...payload.members.map((m) => m.authUid)])
+  ).slice(0, 25);
+  const memberCzUids = Array.from(
+    new Set([selfUser.uid, ...payload.members.map((m) => m.uid)])
+  ).slice(0, 25);
+  const avatarColor = pickAvatarColor(groupId);
+
+  try {
+    await setDoc(doc(db, 'groups', groupId), {
+      id: groupId,
+      name: cleanName,
+      description: cleanDesc,
+      avatarColor,
+      adminUid: selfUser.authUid,
+      memberUids,
+      memberCzUids,
+      lastMessageText: `Group created by ${selfUser.displayName}`,
+      lastMessageSenderName: selfUser.displayName.slice(0, 40),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}`);
+  }
+
+  return {
+    id: groupId,
+    name: cleanName,
+    description: cleanDesc,
+    avatarColor,
+    adminUid: selfUser.authUid,
+    memberUids,
+    memberCzUids,
+    lastMessageText: `Group created by ${selfUser.displayName}`,
+    lastMessageSenderName: selfUser.displayName.slice(0, 40),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+export async function sendGroupMessage(
+  selfUser: SelfUser,
+  groupId: string,
+  payload: {
+    type: GroupMessage['type'];
+    content: string;
+    mediaData?: string;
+  }
+): Promise<void> {
+  const db = requireDb();
+  const msgId = crypto.randomUUID();
+  const content = payload.content.trim().slice(0, 4000) || payload.type;
+  const mediaData = (payload.mediaData || '').slice(0, 695_000);
+  const senderName = selfUser.displayName.slice(0, 40) || 'CZ User';
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'groups', groupId, 'messages', msgId), {
+    id: msgId,
+    senderUid: selfUser.authUid,
+    senderCzUid: selfUser.uid,
+    senderName,
+    type: payload.type,
+    content,
+    mediaData,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'groups', groupId), {
+    lastMessageText: content,
+    lastMessageSenderName: senderName,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}/messages/${msgId}`);
+  }
+}
+
+export async function voteGroupPoll(
+  groupId: string,
+  messageId: string,
+  mediaData: string
+): Promise<void> {
+  const db = requireDb();
+  try {
+    await updateDoc(doc(db, 'groups', groupId, 'messages', messageId), {
+      mediaData: mediaData.slice(0, 695_000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}/messages/${messageId}`);
+  }
+}
+
+export async function deleteGroupChat(groupId: string): Promise<void> {
+  const db = requireDb();
+  try {
+    await deleteDoc(doc(db, 'groups', groupId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}`);
+  }
+}
+
 

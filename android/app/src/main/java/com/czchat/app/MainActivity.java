@@ -1,6 +1,11 @@
 package com.czchat.app;
 
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -8,8 +13,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import androidx.activity.OnBackPressedCallback;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
@@ -49,6 +59,28 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new NativeAuthBridge(), "CZNativeAuth");
         }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
+                    MainActivity.this.bridge.getWebView().evaluateJavascript(
+                        "(function(){try{return Boolean(window.__czHandleAndroidBack&&window.__czHandleAndroidBack());}catch(e){return false;}})()",
+                        result -> {
+                            if ("true".equals(result)) {
+                                return;
+                            }
+                            setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            setEnabled(true);
+                        }
+                    );
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                }
+            }
+        });
     }
 
     @Override
@@ -99,6 +131,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     private class NativeAuthBridge {
+        private int notifySeq = 1000;
+
         @JavascriptInterface
         public boolean isAvailable() {
             return true;
@@ -112,6 +146,82 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void signOutGoogle(final String firebaseConfigJson) {
             mainHandler.post(() -> performNativeGoogleSignOut(firebaseConfigJson));
+        }
+
+        @JavascriptInterface
+        public void setSecureScreen(final boolean enabled) {
+            mainHandler.post(() -> {
+                Window window = getWindow();
+                if (window != null) {
+                    if (enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            mainHandler.post(() -> {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(
+                            MainActivity.this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            9402
+                        );
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void showNotification(final String title, final String body) {
+            mainHandler.post(() -> postLocalNotification(title, body, ++notifySeq));
+        }
+    }
+
+    private void postLocalNotification(String title, String body, int notifyId) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String channelId = "cz_chat_alerts";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                    channelId,
+                    "CZ Chat Messages & Calls",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Incoming CZ Chat messages and calls");
+                channel.enableLights(true);
+                channel.setLightColor(Color.parseColor("#D4AF37"));
+                channel.enableVibration(true);
+                manager.createNotificationChannel(channel);
+            }
+            Intent launchIntent = new Intent(this, MainActivity.class);
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, flags);
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(getApplicationInfo().icon)
+                .setContentTitle(title != null && !title.isEmpty() ? title : "CZ Chat")
+                .setContentText(body != null ? body : "New message")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent);
+            manager.notify(notifyId, builder.build());
+        } catch (Exception ignored) {
         }
     }
 

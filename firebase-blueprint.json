@@ -107,6 +107,16 @@
           "type": "string",
           "format": "date-time"
         },
+        "mood": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "isBurner": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -222,7 +232,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "1-on-1 conversation metadata and typing state.",
+      "description": "1-on-1 conversation metadata, disappearing/vanish settings, streak, and typing state.",
       "type": "object",
       "properties": {
         "id": {
@@ -266,7 +276,7 @@
         },
         "lastMessageType": {
           "type": "string",
-          "enum": ["none", "text", "image", "audio"]
+          "enum": ["none", "text", "image", "audio", "view_once", "doodle", "poll", "game", "nudge", "sound", "walkie"]
         },
         "lastMessageSenderUid": {
           "type": "string",
@@ -278,6 +288,22 @@
         },
         "lastMessageDeleted": {
           "type": "boolean"
+        },
+        "disappearSec": {
+          "type": "number"
+        },
+        "vanishMode": {
+          "type": "boolean"
+        },
+        "clearedBothAt": {
+          "type": "number"
+        },
+        "streakCount": {
+          "type": "number"
+        },
+        "streakDay": {
+          "type": "string",
+          "maxLength": 20
         },
         "createdAt": {
           "type": "string",
@@ -338,7 +364,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["text", "image", "audio"]
+          "enum": ["text", "image", "audio", "view_once", "doodle", "poll", "game", "nudge", "sound", "walkie"]
         },
         "content": {
           "type": "string",
@@ -367,6 +393,13 @@
         },
         "starredByUids": {
           "type": "array"
+        },
+        "meta": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "expiresAt": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -437,7 +470,7 @@
     },
     "StatusUpdate": {
       "title": "StatusUpdate",
-      "description": "24-hour status update shared with accepted friends.",
+      "description": "24-hour status update (text, image, or voice) shared with accepted friends.",
       "type": "object",
       "properties": {
         "id": {
@@ -471,7 +504,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["text", "image"]
+          "enum": ["text", "image", "audio"]
         },
         "content": {
           "type": "string",
@@ -596,6 +629,130 @@
         "startedAt",
         "updatedAt"
       ]
+    },
+    "GroupChat": {
+      "title": "GroupChat",
+      "description": "Private UID-only group chat among accepted friends without exposing phone numbers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "avatarColor": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "adminUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array"
+        },
+        "memberCzUids": {
+          "type": "array"
+        },
+        "lastMessageText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "lastMessageSenderName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "avatarColor",
+        "adminUid",
+        "memberUids",
+        "memberCzUids",
+        "lastMessageText",
+        "lastMessageSenderName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message inside a private UID group chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderCzUid": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^CZ-[A-Z0-9]{4,12}$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "image", "audio", "doodle", "poll", "sound"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "mediaData": {
+          "type": "string",
+          "maxLength": 700000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "senderUid",
+        "senderCzUid",
+        "senderName",
+        "type",
+        "content",
+        "mediaData",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -638,6 +795,14 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "WebRTC signaling sessions and call logs."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupChat" },
+      "description": "Private UID-only group chats among accepted friends."
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Messages belonging to a private UID group chat."
     }
   }
 }

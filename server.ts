@@ -125,6 +125,94 @@ app.post('/api/push-to-github', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/translate', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      text?: unknown;
+      targetLang?: unknown;
+    };
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    const rawLang = typeof body.targetLang === 'string' ? body.targetLang.trim() : 'en';
+
+    if (!rawText) {
+      res.status(400).json({ error: 'Text is required.' });
+      return;
+    }
+    if (!/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(rawLang)) {
+      res.status(400).json({ error: 'Invalid target language code.' });
+      return;
+    }
+
+    const clipped = rawText.slice(0, 3000);
+    let translatedText = '';
+    let detectedLang = 'auto';
+
+    // 1. Try Google GTX endpoint
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(rawLang)}&dt=t&q=${encodeURIComponent(clipped)}`;
+      const upstream = await fetch(url, {
+        method: 'GET',
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (upstream.ok) {
+        const data = (await upstream.json()) as unknown;
+        if (Array.isArray(data)) {
+          if (Array.isArray(data[0])) {
+            const parts: string[] = [];
+            for (const chunk of data[0]) {
+              if (Array.isArray(chunk) && typeof chunk[0] === 'string') {
+                parts.push(chunk[0]);
+              }
+            }
+            if (parts.length > 0) translatedText = parts.join('');
+          }
+          if (typeof data[2] === 'string') {
+            detectedLang = data[2];
+          }
+        }
+      }
+    } catch {
+      // Fall through to secondary translation provider
+    }
+
+    // 2. Automatic fallback via MyMemory API (when GTX is rate-limited or unreachable)
+    if (!translatedText) {
+      const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clipped.slice(0, 500))}&langpair=${encodeURIComponent(`Autodetect|${rawLang}`)}`;
+      const mmRes = await fetch(mmUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(7000),
+      });
+      if (mmRes.ok) {
+        const mmData = (await mmRes.json()) as {
+          responseData?: { translatedText?: string; detectedLanguage?: string };
+        };
+        if (mmData.responseData?.translatedText) {
+          translatedText = mmData.responseData.translatedText;
+          if (mmData.responseData.detectedLanguage) {
+            detectedLang = mmData.responseData.detectedLanguage;
+          }
+        }
+      }
+    }
+
+    if (!translatedText) {
+      res.status(502).json({ error: 'Translation service unavailable.' });
+      return;
+    }
+
+    res.json({
+      translatedText,
+      detectedLang,
+      targetLang: rawLang,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Translation failed.',
+    });
+  }
+});
+
 app.use((req: Request, res: Response, next) => {
   if (req.path === '/dev-sw.js' || req.path === '/sw.js') {
     res.setHeader('Service-Worker-Allowed', '/');

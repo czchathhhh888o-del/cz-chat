@@ -24,6 +24,9 @@ import {
   CheckCheck,
   CircleDot,
   Copy,
+  Flame,
+  LayoutGrid,
+  Lock,
   MessageCircle,
   MessageSquarePlus,
   Moon,
@@ -43,15 +46,26 @@ import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { CallOverlay } from './components/CallOverlay';
 import { CallsTab } from './components/CallsTab';
+import { EmojiRainOverlay, type RainEffectKind } from './components/ChatFunTools';
 import { ChatWindow } from './components/ChatWindow';
 import { CZLogo } from './components/CZLogo';
+import { FeaturesHubModal } from './components/FeaturesHubModal';
 import { FriendsTab } from './components/FriendsTab';
+import { GroupChatModal } from './components/GroupChatModal';
+import { GroupChatWindow } from './components/GroupChatWindow';
 import { LegalView, type LegalDocType } from './components/LegalModals';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlayStoreCenterModal } from './components/PlayStoreCenterModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { UpdatesTab } from './components/UpdatesTab';
+import {
+  getVaultConfig,
+  PinSetupModal,
+  saveVaultConfig,
+  VaultLockScreen,
+  type VaultConfig,
+} from './components/VaultLockScreen';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   firebaseAuth,
@@ -63,8 +77,12 @@ import {
 import {
   isNativeAndroidAuthAvailable,
   reauthenticateWithNativeGoogle,
+  requestNativeNotificationPermission,
+  setNativeSecureScreen,
+  showNativeNotification,
   signOutNativeGoogle,
 } from './lib/nativeGoogleAuth';
+import { useBackHandler } from './lib/backHandler';
 import { formatChatTimestamp } from './lib/api';
 import {
   createCallSession,
@@ -88,12 +106,16 @@ import type {
   ActiveCallState,
   BlockedUserItem,
   CallLogItem,
+  ChatHubTool,
   ChatMessage,
+  ChatMessageType,
   ChatSummary,
   ChatWallpaper,
   FriendRequestItem,
+  GroupChat,
   MainTab,
   PublicUser,
+  ScheduledMessageItem,
   SelfUser,
   StatusItem,
 } from './types';
@@ -139,10 +161,15 @@ interface RawConversation {
   typingB: boolean;
   lastMessageId: string;
   lastMessageText: string;
-  lastMessageType: 'none' | 'text' | 'image' | 'audio';
+  lastMessageType: ChatMessageType | 'none';
   lastMessageSenderUid: string;
   lastMessageStatus: 'sent' | 'delivered' | 'read';
   lastMessageDeleted: boolean;
+  disappearSec: number;
+  vanishMode: boolean;
+  clearedBothAt: number;
+  streakCount: number;
+  streakDay: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -185,6 +212,13 @@ export default function App() {
     }
     return 'chats';
   });
+  const [tabSwipeX, setTabSwipeX] = useState(0);
+  const tabSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    axis: 'none' | 'x' | 'y';
+  } | null>(null);
   const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'archived'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -221,6 +255,22 @@ export default function App() {
   const [uidCopied, setUidCopied] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
+  // Vault, Anti-Screenshot, Ghost Mode, Groups, Fun & Scheduled State
+  const [vaultConfig, setVaultConfig] = useState<VaultConfig>(() => getVaultConfig());
+  const [vaultLocked, setVaultLocked] = useState<boolean>(() => getVaultConfig().enabled);
+  const [decoyMode, setDecoyMode] = useState(false);
+  const [unlockTargetPeerUid, setUnlockTargetPeerUid] = useState<string | null>(null);
+  const [pendingLockPeerUid, setPendingLockPeerUid] = useState<string | null>(null);
+  const [groups, setGroups] = useState<GroupChat[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [rainEffect, setRainEffect] = useState<RainEffectKind | null>(null);
+  const [scheduledMsgs, setScheduledMsgs] = useState<ScheduledMessageItem[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [showFeaturesHub, setShowFeaturesHub] = useState(false);
+  const [showHubPinSetup, setShowHubPinSetup] = useState(false);
+  const [pendingChatTool, setPendingChatTool] = useState<ChatHubTool | null>(null);
+
   // Raw Firestore Collections State
   const [friendReqDocs, setFriendReqDocs] = useState<RawFriendRequest[]>([]);
   const [blockDocs, setBlockDocs] = useState<RawBlock[]>([]);
@@ -256,10 +306,106 @@ export default function App() {
   const knownLastMsgIdsRef = useRef<Map<string, string>>(new Map());
   const convInitDoneRef = useRef(false);
   const selectedPeerRef = useRef<string | null>(null);
+  const notificationsEnabledRef = useRef(vaultConfig.notificationsEnabled);
 
   activeCallRef.current = activeCall;
   localStreamRef.current = localStream;
   selectedPeerRef.current = selectedPeerUid;
+  notificationsEnabledRef.current = vaultConfig.notificationsEnabled;
+
+  // Step-by-step Android Back button / gesture stack (lowest priority first)
+  useBackHandler(Boolean(selfUser) && activeTab !== 'chats', () => setActiveTab('chats'));
+  useBackHandler(Boolean(selfUser) && showSearchBar, () => {
+    setShowSearchBar(false);
+    setSearchQuery('');
+  });
+  useBackHandler(Boolean(selfUser) && Boolean(selectedPeerUid), () => setSelectedPeerUid(null));
+  useBackHandler(Boolean(selfUser) && Boolean(selectedGroupId), () => setSelectedGroupId(null));
+  useBackHandler(Boolean(selfUser) && showCreateGroup, () => setShowCreateGroup(false));
+  useBackHandler(Boolean(selfUser) && Boolean(unlockTargetPeerUid), () =>
+    setUnlockTargetPeerUid(null)
+  );
+  useBackHandler(Boolean(selfUser) && showHubPinSetup, () =>
+    setShowHubPinSetup(false)
+  );
+  useBackHandler(showPlayStoreKit, () => setShowPlayStoreKit(false));
+  useBackHandler(Boolean(legalModal), () => setLegalModal(null));
+
+  const MAIN_TABS: readonly MainTab[] = ['chats', 'updates', 'friends', 'calls'];
+
+  const handleTabTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      tabSwipeRef.current = null;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest('[data-no-tab-swipe="true"], input, textarea, select')
+    ) {
+      tabSwipeRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
+    // Leave 20px screen edges for Android system edge-back gesture
+    if (touch.clientX < 20 || touch.clientX > vw - 20) {
+      tabSwipeRef.current = null;
+      return;
+    }
+    tabSwipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      axis: 'none',
+    };
+  };
+
+  const handleTabTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = tabSwipeRef.current;
+    if (!state || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+
+    if (state.axis === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.95) {
+        state.axis = 'y';
+        setTabSwipeX(0);
+        return;
+      }
+      state.axis = 'x';
+    }
+
+    if (state.axis !== 'x') return;
+
+    const currentIdx = MAIN_TABS.indexOf(activeTab);
+    const atStart = currentIdx === 0 && dx > 0;
+    const atEnd = currentIdx === MAIN_TABS.length - 1 && dx < 0;
+    const damped = (atStart || atEnd ? dx * 0.2 : dx * 0.45);
+    setTabSwipeX(Math.max(-56, Math.min(56, damped)));
+  };
+
+  const handleTabTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = tabSwipeRef.current;
+    tabSwipeRef.current = null;
+    setTabSwipeX(0);
+    if (!state || state.axis !== 'x') return;
+
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - state.startX;
+    const elapsed = Date.now() - state.startTime;
+    const shouldSwitch = Math.abs(dx) > 48 || (Math.abs(dx) > 26 && elapsed < 260);
+    if (!shouldSwitch) return;
+
+    const currentIdx = MAIN_TABS.indexOf(activeTab);
+    if (dx < 0 && currentIdx < MAIN_TABS.length - 1) {
+      setActiveTab(MAIN_TABS[currentIdx + 1]);
+    } else if (dx > 0 && currentIdx > 0) {
+      setActiveTab(MAIN_TABS[currentIdx - 1]);
+    }
+  };
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -271,6 +417,55 @@ export default function App() {
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const selfAuthUid = selfUser?.authUid || '';
+
+  const fireNotification = useCallback((title: string, body: string) => {
+    if (!notificationsEnabledRef.current) return;
+    showNativeNotification(title, body);
+    try {
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.visibilityState !== 'visible'
+      ) {
+        new Notification(title, { body });
+      }
+    } catch {
+      // Ignore browser notification errors in restricted WebViews
+    }
+  }, []);
+
+  const fireNotificationRef = useRef(fireNotification);
+  fireNotificationRef.current = fireNotification;
+
+  const handleUpdateVault = useCallback(
+    (next: VaultConfig) => {
+      setVaultConfig(next);
+      saveVaultConfig(next);
+      if (next.notificationsEnabled && !vaultConfig.notificationsEnabled) {
+        void requestNativeNotificationPermission();
+        try {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            void Notification.requestPermission();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [vaultConfig.notificationsEnabled]
+  );
+
+  // Sync Android FLAG_SECURE anti-screenshot guard
+  useEffect(() => {
+    setNativeSecureScreen(vaultConfig.antiScreenshot);
+  }, [vaultConfig.antiScreenshot]);
+
+  // Ask notification permission once on sign-in if enabled
+  useEffect(() => {
+    if (selfAuthUid && vaultConfig.notificationsEnabled) {
+      void requestNativeNotificationPermission();
+    }
+  }, [selfAuthUid, vaultConfig.notificationsEnabled]);
 
   // Theme sync
   useEffect(() => {
@@ -408,22 +603,27 @@ export default function App() {
     return () => unsub();
   }, [syncAuthenticatedUser]);
 
-  // Presence heartbeat on visibility & unload
+  // Presence heartbeat on visibility & unload (suppressed in Ghost Mode)
   useEffect(() => {
     if (!selfUser) return;
+    if (vaultConfig.ghostMode) {
+      void setPresence(selfUser, false);
+      return;
+    }
     const handleVis = () => {
       void setPresence(selfUser, document.visibilityState === 'visible');
     };
     const handleUnload = () => {
       void setPresence(selfUser, false);
     };
+    void setPresence(selfUser, document.visibilityState === 'visible');
     document.addEventListener('visibilitychange', handleVis);
     window.addEventListener('beforeunload', handleUnload);
     return () => {
       document.removeEventListener('visibilitychange', handleVis);
       window.removeEventListener('beforeunload', handleUnload);
     };
-  }, [selfUser]);
+  }, [selfUser, vaultConfig.ghostMode]);
 
   // Firestore real-time listeners: friend_requests, blocks, conversations, preferences, calls
   useEffect(() => {
@@ -590,35 +790,40 @@ export default function App() {
               selectedPeerRef.current !== peerCzUid
             ) {
               showToastRef.current(`${peerCzUid}: ${c.lastMessageText}`);
+              fireNotificationRef.current(`CZ Chat · ${peerCzUid}`, c.lastMessageText);
             }
           }
         }
       }
     };
 
+    const mapConvDoc = (id: string, r: Record<string, unknown>): RawConversation => ({
+      id,
+      userA: String(r.userA || ''),
+      userB: String(r.userB || ''),
+      userACzUid: String(r.userACzUid || ''),
+      userBCzUid: String(r.userBCzUid || ''),
+      typingA: Boolean(r.typingA),
+      typingB: Boolean(r.typingB),
+      lastMessageId: String(r.lastMessageId || ''),
+      lastMessageText: String(r.lastMessageText || ''),
+      lastMessageType: (r.lastMessageType as RawConversation['lastMessageType']) || 'none',
+      lastMessageSenderUid: String(r.lastMessageSenderUid || ''),
+      lastMessageStatus: (r.lastMessageStatus as RawConversation['lastMessageStatus']) || 'sent',
+      lastMessageDeleted: Boolean(r.lastMessageDeleted),
+      disappearSec: Number(r.disappearSec || 0),
+      vanishMode: Boolean(r.vanishMode),
+      clearedBothAt: Number(r.clearedBothAt || 0),
+      streakCount: Number(r.streakCount || 0),
+      streakDay: String(r.streakDay || ''),
+      createdAt: tsToMillis(r.createdAt),
+      updatedAt: tsToMillis(r.updatedAt),
+    });
+
     const unsubConvA = onSnapshot(
       query(collection(db, 'conversations'), where('userA', '==', myAuthUid)),
       (snap) => {
-        convA = snap.docs.map((d) => {
-          const r = d.data();
-          return {
-            id: d.id,
-            userA: String(r.userA || ''),
-            userB: String(r.userB || ''),
-            userACzUid: String(r.userACzUid || ''),
-            userBCzUid: String(r.userBCzUid || ''),
-            typingA: Boolean(r.typingA),
-            typingB: Boolean(r.typingB),
-            lastMessageId: String(r.lastMessageId || ''),
-            lastMessageText: String(r.lastMessageText || ''),
-            lastMessageType: (r.lastMessageType as RawConversation['lastMessageType']) || 'none',
-            lastMessageSenderUid: String(r.lastMessageSenderUid || ''),
-            lastMessageStatus: (r.lastMessageStatus as RawConversation['lastMessageStatus']) || 'sent',
-            lastMessageDeleted: Boolean(r.lastMessageDeleted),
-            createdAt: tsToMillis(r.createdAt),
-            updatedAt: tsToMillis(r.updatedAt),
-          };
-        });
+        convA = snap.docs.map((d) => mapConvDoc(d.id, d.data()));
         syncConvs();
       },
       (err) => {
@@ -630,26 +835,7 @@ export default function App() {
     const unsubConvB = onSnapshot(
       query(collection(db, 'conversations'), where('userB', '==', myAuthUid)),
       (snap) => {
-        convB = snap.docs.map((d) => {
-          const r = d.data();
-          return {
-            id: d.id,
-            userA: String(r.userA || ''),
-            userB: String(r.userB || ''),
-            userACzUid: String(r.userACzUid || ''),
-            userBCzUid: String(r.userBCzUid || ''),
-            typingA: Boolean(r.typingA),
-            typingB: Boolean(r.typingB),
-            lastMessageId: String(r.lastMessageId || ''),
-            lastMessageText: String(r.lastMessageText || ''),
-            lastMessageType: (r.lastMessageType as RawConversation['lastMessageType']) || 'none',
-            lastMessageSenderUid: String(r.lastMessageSenderUid || ''),
-            lastMessageStatus: (r.lastMessageStatus as RawConversation['lastMessageStatus']) || 'sent',
-            lastMessageDeleted: Boolean(r.lastMessageDeleted),
-            createdAt: tsToMillis(r.createdAt),
-            updatedAt: tsToMillis(r.updatedAt),
-          };
-        });
+        convB = snap.docs.map((d) => mapConvDoc(d.id, d.data()));
         syncConvs();
       },
       (err) => {
@@ -718,6 +904,37 @@ export default function App() {
       }
     );
 
+    // 6. Private UID-Only Groups
+    const unsubGroups = onSnapshot(
+      query(collection(db, 'groups'), where('memberUids', 'array-contains', myAuthUid)),
+      (snap) => {
+        const list: GroupChat[] = snap.docs
+          .map((d) => {
+            const r = d.data();
+            return {
+              id: d.id,
+              name: String(r.name || 'Group'),
+              description: String(r.description || ''),
+              avatarColor: String(r.avatarColor || '#D4AF37'),
+              adminUid: String(r.adminUid || ''),
+              memberUids: Array.isArray(r.memberUids) ? (r.memberUids as string[]) : [],
+              memberCzUids: Array.isArray(r.memberCzUids)
+                ? (r.memberCzUids as string[])
+                : [],
+              lastMessageText: String(r.lastMessageText || ''),
+              lastMessageSenderName: String(r.lastMessageSenderName || ''),
+              createdAt: tsToMillis(r.createdAt),
+              updatedAt: tsToMillis(r.updatedAt),
+            };
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        setGroups(list);
+      },
+      () => {
+        // Non-fatal
+      }
+    );
+
     return () => {
       unsubSentReq();
       unsubRecvReq();
@@ -728,6 +945,7 @@ export default function App() {
       unsubPrefs();
       unsubCallerCalls();
       unsubCalleeCalls();
+      unsubGroups();
     };
   }, [selfAuthUid]);
 
@@ -931,8 +1149,11 @@ export default function App() {
         isOnline: !blockedByMe && !blockedByPeer && Boolean(rawPeer.isOnline),
       };
 
+      const clearedBothAt = conv?.clearedBothAt || 0;
+      const effectiveClear = Math.max(clearedAt, clearedBothAt);
+
       const hasVisibleLast =
-        conv && conv.lastMessageId && conv.updatedAt > clearedAt;
+        conv && conv.lastMessageId && conv.updatedAt > effectiveClear;
 
       if (!isFriend && !hasVisibleLast) continue;
 
@@ -971,6 +1192,11 @@ export default function App() {
         muted: Boolean(pref?.muted),
         archived: Boolean(pref?.archived),
         clearedAt,
+        clearedBothAt,
+        disappearSec: conv?.disappearSec || 0,
+        vanishMode: Boolean(conv?.vanishMode),
+        streakCount: conv?.streakCount || 0,
+        streakDay: conv?.streakDay || '',
         isPeerTyping: conv ? (isUserA ? conv.typingB : conv.typingA) : false,
         unreadCount: isUnread ? 1 : 0,
         lastMessage,
@@ -1016,6 +1242,11 @@ export default function App() {
       muted: false,
       archived: false,
       clearedAt: 0,
+      clearedBothAt: 0,
+      disappearSec: 0,
+      vanishMode: false,
+      streakCount: 0,
+      streakDay: '',
       isPeerTyping: false,
       unreadCount: 0,
       lastMessage: null,
@@ -1023,10 +1254,18 @@ export default function App() {
     } satisfies ChatSummary;
   }, [selectedPeerUid, selfUser, chats, friends, blockedByMeSet, blockedByPeerSet]);
 
+  const selectedGroup = useMemo(
+    () => (selectedGroupId ? groups.find((g) => g.id === selectedGroupId) || null : null),
+    [selectedGroupId, groups]
+  );
+
   // Active conversation messages real-time listener (only when conversation doc exists!)
   const activeConvExists = selectedChat ? convMap.has(selectedChat.convId) : false;
   const activeConvId = selectedChat?.convId || '';
-  const activeClearedAt = selectedChat?.clearedAt || 0;
+  const activeClearedAt = Math.max(
+    selectedChat?.clearedAt || 0,
+    selectedChat?.clearedBothAt || 0
+  );
   const activeLastMsgId = selectedChat?.lastMessage?.id || '';
 
   useEffect(() => {
@@ -1043,6 +1282,7 @@ export default function App() {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        const nowMs = Date.now();
         const mapped: ChatMessage[] = snap.docs
           .map((d) => {
             const r = d.data();
@@ -1066,6 +1306,8 @@ export default function App() {
                 ? 'This message was deleted'
                 : String(r.content || ''),
               mediaData: deletedForEveryone ? '' : String(r.mediaData || ''),
+              meta: typeof r.meta === 'string' ? r.meta : '',
+              expiresAt: Number(r.expiresAt || 0),
               replyToId: String(r.replyToId || ''),
               reactions: (r.reactions as Record<string, string>) || {},
               status: (r.status as ChatMessage['status']) || 'sent',
@@ -1079,7 +1321,8 @@ export default function App() {
           .filter(
             (m) =>
               !m.deletedForUids.includes(selfAuthUid) &&
-              m.createdAt > activeClearedAt
+              m.createdAt > activeClearedAt &&
+              (!m.expiresAt || m.expiresAt > nowMs)
           );
 
         setMessages(mapped);
@@ -1096,6 +1339,66 @@ export default function App() {
 
     return () => unsub();
   }, [selfAuthUid, activeConvId, activeConvExists, activeClearedAt]);
+
+  // Periodic ticker for disappearing/vanish TTL cleanup & scheduled messages
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, []);
+
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => !m.expiresAt || m.expiresAt > nowTick),
+    [messages, nowTick]
+  );
+
+  // Load scheduled messages from localStorage on sign-in
+  useEffect(() => {
+    if (!selfAuthUid) {
+      setScheduledMsgs([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`cz_scheduled_${selfAuthUid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ScheduledMessageItem[];
+        if (Array.isArray(parsed)) setScheduledMsgs(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }, [selfAuthUid]);
+
+  // Auto-deliver due scheduled messages
+  useEffect(() => {
+    if (!selfUser || scheduledMsgs.length === 0) return;
+    const due = scheduledMsgs.filter((s) => s.sendAt <= nowTick);
+    if (due.length === 0) return;
+
+    const remaining = scheduledMsgs.filter((s) => s.sendAt > nowTick);
+    setScheduledMsgs(remaining);
+    try {
+      localStorage.setItem(
+        `cz_scheduled_${selfUser.authUid}`,
+        JSON.stringify(remaining)
+      );
+    } catch {
+      // ignore
+    }
+
+    for (const item of due) {
+      const peer =
+        friends.find((f) => f.authUid === item.peerAuthUid) ||
+        profileMap.get(item.peerAuthUid);
+      if (peer) {
+        void sendChatMessage(selfUser, peer, {
+          type: 'text',
+          content: item.content,
+        }).then(() => {
+          showToast(`Scheduled message sent to ${item.peerName}`);
+        });
+      }
+    }
+  }, [nowTick, selfUser, scheduledMsgs, friends, profileMap, showToast]);
 
   // Mark incoming messages read outside the onSnapshot callback
   useEffect(() => {
@@ -1371,6 +1674,10 @@ export default function App() {
           signalingReady: true,
         });
         startRingtone('incoming');
+        fireNotificationRef.current(
+          c.callType === 'video' ? 'Incoming Video Call' : 'Incoming Voice Call',
+          `${callerPeer.displayName} (${callerPeer.uid})`
+        );
         break;
       }
     }
@@ -1702,7 +2009,80 @@ export default function App() {
 
   const handleOpenChat = (peer: PublicUser) => {
     setActiveTab('chats');
+    setSelectedGroupId(null);
+    if (vaultConfig.enabled && vaultConfig.lockedPeerUids.includes(peer.uid)) {
+      setUnlockTargetPeerUid(peer.uid);
+      return;
+    }
     setSelectedPeerUid(peer.uid);
+  };
+
+  const handleLaunchChatToolFromHub = (tool: ChatHubTool) => {
+    setShowFeaturesHub(false);
+    const unlockedChat = chats.find(
+      (c) => !vaultConfig.enabled || !vaultConfig.lockedPeerUids.includes(c.peer.uid)
+    );
+    const targetPeer =
+      selectedChat?.peer ||
+      unlockedChat?.peer ||
+      chats[0]?.peer ||
+      friends[0] ||
+      null;
+
+    if (!targetPeer) {
+      setShowAddFriend(true);
+      showToast('Pehle ek friend add karein, phir yeh feature chat mein khulega');
+      return;
+    }
+
+    setActiveTab('chats');
+    setSelectedGroupId(null);
+    if (vaultConfig.enabled && vaultConfig.lockedPeerUids.includes(targetPeer.uid)) {
+      setUnlockTargetPeerUid(targetPeer.uid);
+      showToast('Pehle locked chat ka PIN enter karein');
+      return;
+    }
+    setSelectedPeerUid(targetPeer.uid);
+    setPendingChatTool(tool);
+  };
+
+  const handleToggleLockChat = (peerUid: string) => {
+    if (!vaultConfig.enabled) {
+      setPendingLockPeerUid(peerUid);
+      return;
+    }
+    const isLocked = vaultConfig.lockedPeerUids.includes(peerUid);
+    const nextLocked = isLocked
+      ? vaultConfig.lockedPeerUids.filter((u) => u !== peerUid)
+      : [...vaultConfig.lockedPeerUids, peerUid];
+    handleUpdateVault({ ...vaultConfig, lockedPeerUids: nextLocked });
+    showToast(isLocked ? 'Chat unlocked from PIN vault' : 'Chat locked with PIN');
+  };
+
+  const handleScheduleMessageForPeer = (
+    peer: PublicUser,
+    content: string,
+    sendAt: number
+  ) => {
+    if (!selfUser) return;
+    const item: ScheduledMessageItem = {
+      id: crypto.randomUUID(),
+      peerAuthUid: peer.authUid,
+      peerName: peer.displayName,
+      content,
+      sendAt,
+    };
+    const next = [...scheduledMsgs, item];
+    setScheduledMsgs(next);
+    try {
+      localStorage.setItem(
+        `cz_scheduled_${selfUser.authUid}`,
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+    showToast(`Message scheduled for ${peer.displayName}`);
   };
 
   const handleQuickRespondRequest = async (
@@ -1721,10 +2101,13 @@ export default function App() {
   };
 
   const handleSendMessage = async (payload: {
-    type: 'text' | 'image' | 'audio';
+    type: Exclude<ChatMessageType, 'system'>;
     content: string;
     mediaData?: string;
+    meta?: string;
     replyToId?: string;
+    disappearSec?: number;
+    vanishMode?: boolean;
   }) => {
     if (!selfUser || !selectedChat) return;
     await sendChatMessage(selfUser, selectedChat.peer, payload);
@@ -1734,6 +2117,8 @@ export default function App() {
     const prevUser = selfUser;
     cleanupCallMedia();
     setSelectedPeerUid(null);
+    setSelectedGroupId(null);
+    setGroups([]);
     setShowSettings(false);
     setSelfUser(null);
     if (prevUser) {
@@ -1812,6 +2197,7 @@ export default function App() {
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return chats.filter((c) => {
+      if (decoyMode && vaultConfig.lockedPeerUids.includes(c.peer.uid)) return false;
       if (chatFilter === 'archived' && !c.archived) return false;
       if (chatFilter !== 'archived' && c.archived) return false;
       if (chatFilter === 'unread' && c.unreadCount === 0) return false;
@@ -1822,11 +2208,30 @@ export default function App() {
         (c.lastMessage?.content.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [chats, chatFilter, searchQuery]);
+  }, [chats, chatFilter, searchQuery, decoyMode, vaultConfig.lockedPeerUids]);
+
+  const filteredGroups = useMemo(() => {
+    if (chatFilter !== 'all') return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter(
+      (g) =>
+        g.name.toLowerCase().includes(q) ||
+        g.lastMessageText.toLowerCase().includes(q)
+    );
+  }, [groups, chatFilter, searchQuery]);
 
   const totalUnread = useMemo(
-    () => chats.reduce((acc, c) => acc + (c.archived ? 0 : c.unreadCount), 0),
-    [chats]
+    () =>
+      chats.reduce(
+        (acc, c) =>
+          acc +
+          (c.archived || (decoyMode && vaultConfig.lockedPeerUids.includes(c.peer.uid))
+            ? 0
+            : c.unreadCount),
+        0
+      ),
+    [chats, decoyMode, vaultConfig.lockedPeerUids]
   );
 
   const onlineFriendsCount = useMemo(
@@ -1913,7 +2318,7 @@ export default function App() {
         {/* LEFT PANE: Sidebar / Mobile Fullscreen Tabs */}
         <aside
           className={`${
-            selectedChat ? 'hidden md:flex' : 'flex'
+            selectedChat || selectedGroup ? 'hidden md:flex' : 'flex'
           } w-full md:w-[340px] lg:w-[390px] xl:w-[420px] shrink-0 flex-col bg-white dark:bg-[#101014] border-r border-neutral-200/90 dark:border-[#2A261C] relative h-full min-w-0`}
         >
           {/* Mobile + Sidebar Top App Bar */}
@@ -1927,13 +2332,25 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-0 sm:gap-0.5 shrink-0 text-[#57534E] dark:text-[#A1A1AA]">
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 text-[#57534E] dark:text-[#A1A1AA]">
+              <button
+                type="button"
+                onClick={() => setShowFeaturesHub(true)}
+                title="All Features & Tools"
+                aria-label="All Features and Tools"
+                className="min-h-[38px] px-2 sm:px-2.5 rounded-xl bg-[#FAF2D6] dark:bg-[#221C0D] border border-[#D4AF37]/40 text-[#9A6F07] dark:text-[#F3D578] hover:bg-[#F3E4B3] dark:hover:bg-[#2D2410] flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0"
+              >
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="hidden min-[390px]:inline text-[11px] font-bold whitespace-nowrap">
+                  Features
+                </span>
+              </button>
               <PWAInstallButton variant="icon" />
               <button
                 type="button"
                 onClick={() => setShowSearchBar((s) => !s)}
                 aria-label="Search chats or friends"
-                className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-full hover:bg-neutral-100 dark:hover:bg-white/10 hover:text-[#0B0B0E] dark:hover:text-white transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[36px] sm:min-w-[42px] flex items-center justify-center rounded-full hover:bg-neutral-100 dark:hover:bg-white/10 hover:text-[#0B0B0E] dark:hover:text-white transition-colors cursor-pointer"
               >
                 <Search className="w-5 h-5" />
               </button>
@@ -2050,10 +2467,25 @@ export default function App() {
             })}
           </div>
 
+          {/* Swipeable Tab Content (WhatsApp-style horizontal swipe between Chats / Updates / Friends / Calls) */}
+          <div
+            className="flex-1 flex flex-col min-h-0 overflow-hidden"
+            onTouchStart={handleTabTouchStart}
+            onTouchMove={handleTabTouchMove}
+            onTouchEnd={handleTabTouchEnd}
+            onTouchCancel={() => {
+              tabSwipeRef.current = null;
+              setTabSwipeX(0);
+            }}
+            style={{
+              transform: tabSwipeX !== 0 ? `translate3d(${tabSwipeX}px, 0, 0)` : undefined,
+              transition: tabSwipeX === 0 ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+            }}
+          >
           {/* CHATS TAB CONTENT */}
           {activeTab === 'chats' && (
             <>
-              {/* Filter Tabs + Self UID quick copy */}
+              {/* Filter Tabs + New Group + Self UID quick copy */}
               <div className="px-2.5 sm:px-3 py-2 flex flex-wrap items-center gap-1.5 border-b border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#101014]">
                 {(
                   [
@@ -2075,6 +2507,14 @@ export default function App() {
                     {f.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setShowCreateGroup(true)}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-[#FAF2D6] dark:bg-[#1E1A0F] border border-[#D4AF37]/30 text-[#9A6F07] dark:text-[#E5C158] text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Group
+                </button>
                 {onlineFriendsCount > 0 && (
                   <span className="text-[11px] font-medium text-[#16A34A] dark:text-[#4ADE80] ml-0.5 whitespace-nowrap">
                     · {onlineFriendsCount} online
@@ -2167,7 +2607,50 @@ export default function App() {
                   </div>
                 )}
 
-                {filteredChats.length === 0 ? (
+                {/* UID-Only Groups List */}
+                {filteredGroups.map((g) => {
+                  const isSelGroup = selectedGroupId === g.id;
+                  return (
+                    <motion.button
+                      key={`grp-${g.id}`}
+                      type="button"
+                      whileTap={{ scale: 0.99 }}
+                      onClick={() => {
+                        setSelectedPeerUid(null);
+                        setSelectedGroupId(g.id);
+                      }}
+                      className={`w-full px-4 py-3 flex items-center gap-3.5 border-b border-neutral-100 dark:border-neutral-800/70 text-left transition-colors cursor-pointer ${
+                        isSelGroup
+                          ? 'bg-[#FAF3DC]/75 dark:bg-[#1E1A0F]'
+                          : 'hover:bg-[#FAF8F2]/80 dark:hover:bg-[#17171D]/70'
+                      }`}
+                    >
+                      <div
+                        className="w-11 h-11 rounded-full flex items-center justify-center text-white font-bold shrink-0"
+                        style={{ backgroundColor: g.avatarColor }}
+                      >
+                        <Users className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[15px] font-semibold text-[#0B0B0E] dark:text-[#FAFAFA] truncate">
+                            {g.name}
+                          </p>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FAF2D6] dark:bg-[#D4AF37]/20 text-[#9A6F07] dark:text-[#F3D578] shrink-0">
+                            GROUP · {g.memberUids.length}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[13px] text-[#57534E] dark:text-[#A1A1AA] truncate">
+                          {g.lastMessageText
+                            ? `${g.lastMessageSenderName}: ${g.lastMessageText}`
+                            : 'UID-Only Private Group'}
+                        </p>
+                      </div>
+                    </motion.button>
+                  );
+                })}
+
+                {filteredChats.length === 0 && filteredGroups.length === 0 ? (
                   <div className="p-8 text-center space-y-4">
                     <div className="mx-auto flex items-center justify-center">
                       <CZLogo size={56} className="rounded-2xl shadow-md" />
@@ -2202,13 +2685,23 @@ export default function App() {
                     const isTyping = typingPeers[chat.peer.uid];
                     const lastMsg = chat.lastMessage;
                     const isMine = lastMsg?.senderUid === selfUser.uid;
+                    const isChatLocked =
+                      vaultConfig.enabled &&
+                      vaultConfig.lockedPeerUids.includes(chat.peer.uid);
 
                     return (
                       <motion.button
                         key={chat.peer.uid}
                         type="button"
                         whileTap={{ scale: 0.99 }}
-                        onClick={() => setSelectedPeerUid(chat.peer.uid)}
+                        onClick={() => {
+                          setSelectedGroupId(null);
+                          if (isChatLocked) {
+                            setUnlockTargetPeerUid(chat.peer.uid);
+                          } else {
+                            setSelectedPeerUid(chat.peer.uid);
+                          }
+                        }}
                         className={`w-full px-4 py-3 flex items-center gap-3.5 border-b border-neutral-100 dark:border-neutral-800/70 text-left transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-[#FAF3DC]/75 dark:bg-[#1E1A0F]'
@@ -2223,9 +2716,20 @@ export default function App() {
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <p className="text-[15px] font-semibold text-[#0B0B0E] dark:text-[#FAFAFA] truncate">
-                              {chat.peer.displayName}
-                            </p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="text-[15px] font-semibold text-[#0B0B0E] dark:text-[#FAFAFA] truncate">
+                                {chat.peer.displayName}
+                              </p>
+                              {chat.streakCount > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#9A6F07] dark:text-[#F3D578] shrink-0">
+                                  <Flame className="w-3 h-3" />
+                                  {chat.streakCount}
+                                </span>
+                              )}
+                              {isChatLocked && (
+                                <Lock className="w-3 h-3 text-[#9A6F07] dark:text-[#E5C158] shrink-0" />
+                              )}
+                            </div>
                             <span
                               className={`text-[11px] font-mono-uid shrink-0 ${
                                 chat.unreadCount > 0
@@ -2241,7 +2745,11 @@ export default function App() {
 
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1 min-w-0 flex-1 text-[13px] text-[#57534E] dark:text-[#A1A1AA]">
-                              {isTyping ? (
+                              {isChatLocked ? (
+                                <span className="italic text-xs">
+                                  Locked chat · Tap to unlock with PIN
+                                </span>
+                              ) : isTyping ? (
                                 <span className="text-[#9A6F07] dark:text-[#E5C158] font-semibold">
                                   typing...
                                 </span>
@@ -2301,6 +2809,7 @@ export default function App() {
             <UpdatesTab
               selfUser={selfUser}
               statuses={statuses}
+              ghostMode={vaultConfig.ghostMode}
               onRefresh={refreshStatuses}
             />
           )}
@@ -2327,6 +2836,7 @@ export default function App() {
               onStartCall={(peer, callType) => void handleStartCall(peer, callType)}
             />
           )}
+          </div>
 
           {/* Mobile Floating Action Button (New Chat / Add UID) */}
           {activeTab === 'chats' && (
@@ -2409,28 +2919,52 @@ export default function App() {
           </nav>
         </aside>
 
-        {/* RIGHT PANE: Active Conversation or Architectural Desktop Welcome Showcase */}
+        {/* RIGHT PANE: Active Conversation, Group Chat, or Welcome Showcase */}
         <main
           className={`${
-            selectedChat ? 'flex' : 'hidden md:flex'
+            selectedChat || selectedGroup ? 'flex' : 'hidden md:flex'
           } flex-1 flex-col h-full overflow-hidden`}
         >
-          {selectedChat ? (
+          {selectedGroup ? (
+            <GroupChatWindow
+              selfUser={selfUser}
+              group={selectedGroup}
+              wallpaper={wallpaper}
+              onBack={() => setSelectedGroupId(null)}
+            />
+          ) : selectedChat ? (
             <ChatWindow
               selfUser={selfUser}
               chat={selectedChat}
-              messages={messages}
+              messages={visibleMessages}
               isPeerTyping={Boolean(typingPeers[selectedChat.peer.uid])}
               wallpaper={wallpaper}
+              isLockedChat={
+                vaultConfig.enabled &&
+                vaultConfig.lockedPeerUids.includes(selectedChat.peer.uid)
+              }
+              onToggleLockChat={() => handleToggleLockChat(selectedChat.peer.uid)}
+              onTriggerRain={(kind) => setRainEffect(kind)}
+              onScheduleMessage={(content, sendAt) =>
+                handleScheduleMessageForPeer(selectedChat.peer, content, sendAt)
+              }
+              scheduledCount={
+                scheduledMsgs.filter(
+                  (s) => s.peerAuthUid === selectedChat.peer.authUid
+                ).length
+              }
+              launchTool={pendingChatTool}
+              onToolLaunched={() => setPendingChatTool(null)}
               onBack={() => setSelectedPeerUid(null)}
               onSendMessage={handleSendMessage}
-              onTyping={(isTyping) =>
+              onTyping={(isTyping) => {
+                if (vaultConfig.ghostMode) return;
                 void setTypingIndicator(
                   selfUser,
                   selectedChat.peer.authUid,
                   isTyping
-                )
-              }
+                );
+              }}
               onStartCall={(peer, callType) =>
                 void handleStartCall(peer, callType)
               }
@@ -2497,6 +3031,14 @@ export default function App() {
                   </motion.button>
                   <button
                     type="button"
+                    onClick={() => setShowFeaturesHub(true)}
+                    className="min-h-[46px] px-4 rounded-xl border border-[#D4AF37]/40 bg-[#FAF2D6] dark:bg-[#221C0D] hover:bg-[#F3E4B3] dark:hover:bg-[#2D2410] text-[#9A6F07] dark:text-[#F3D578] text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                    All Features
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowSettings(true)}
                     className="min-h-[46px] px-4 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-white/5 text-[#0B0B0E] dark:text-[#FAFAFA] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
                   >
@@ -2530,15 +3072,30 @@ export default function App() {
             blockedUsers={blockedUsers}
             darkMode={darkMode}
             wallpaper={wallpaper}
+            vaultConfig={vaultConfig}
+            onUpdateVault={handleUpdateVault}
             onToggleDarkMode={() => setDarkMode((d) => !d)}
             onChangeWallpaper={handleChangeWallpaper}
             onProfileUpdated={(u) => setSelfUser(u)}
             onRefreshFriends={() => {}}
             onLogout={() => void handleLogout()}
-            onOpenPlayStoreKit={() => {
-              setShowSettings(false);
-              setShowPlayStoreKit(true);
-            }}
+            onOpenPlayStoreKit={
+              typeof window !== 'undefined' &&
+              !isNativeAndroidAuthAvailable() &&
+              !(
+                window as unknown as {
+                  Capacitor?: { isNativePlatform?: () => boolean };
+                }
+              ).Capacitor?.isNativePlatform?.() &&
+              (window.location.hostname.startsWith('ais-dev-') ||
+                window.location.hostname === 'localhost' ||
+                window.location.hostname === '127.0.0.1')
+                ? () => {
+                    setShowSettings(false);
+                    setShowPlayStoreKit(true);
+                  }
+                : undefined
+            }
             onOpenLegal={(docType) => {
               setShowSettings(false);
               setLegalModal(docType);
@@ -2547,6 +3104,125 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {showFeaturesHub && (
+          <FeaturesHubModal
+            vaultConfig={vaultConfig}
+            darkMode={darkMode}
+            hasChatsOrFriends={chats.length > 0 || friends.length > 0}
+            activeChatName={selectedChat?.peer.displayName || chats[0]?.peer.displayName}
+            onUpdateVault={handleUpdateVault}
+            onToggleDarkMode={() => setDarkMode((d) => !d)}
+            onOpenPinSetup={() => {
+              setShowFeaturesHub(false);
+              setShowHubPinSetup(true);
+            }}
+            onOpenAddFriend={() => {
+              setShowFeaturesHub(false);
+              setShowAddFriend(true);
+            }}
+            onOpenCreateGroup={() => {
+              setShowFeaturesHub(false);
+              setShowCreateGroup(true);
+            }}
+            onOpenSettings={() => {
+              setShowFeaturesHub(false);
+              setShowSettings(true);
+            }}
+            onOpenUpdatesTab={() => {
+              setShowFeaturesHub(false);
+              setSelectedPeerUid(null);
+              setSelectedGroupId(null);
+              setActiveTab('updates');
+            }}
+            onOpenCallsTab={() => {
+              setShowFeaturesHub(false);
+              setSelectedPeerUid(null);
+              setSelectedGroupId(null);
+              setActiveTab('calls');
+            }}
+            onTestRain={(kind) => {
+              setRainEffect(kind);
+            }}
+            onLaunchChatTool={handleLaunchChatToolFromHub}
+            onClose={() => setShowFeaturesHub(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {showHubPinSetup && (
+        <PinSetupModal
+          vault={vaultConfig}
+          onSave={(next) => {
+            handleUpdateVault(next);
+            setShowHubPinSetup(false);
+            showToast(next.enabled ? 'Vault PIN saved!' : 'Vault PIN disabled');
+          }}
+          onClose={() => setShowHubPinSetup(false)}
+        />
+      )}
+
+      {showCreateGroup && (
+        <GroupChatModal
+          selfUser={selfUser}
+          friends={friends}
+          onClose={() => setShowCreateGroup(false)}
+          onCreated={(grp) => {
+            setSelectedPeerUid(null);
+            setSelectedGroupId(grp.id);
+            showToast(`Group "${grp.name}" created!`);
+          }}
+        />
+      )}
+
+      {pendingLockPeerUid && (
+        <PinSetupModal
+          vault={vaultConfig}
+          onSave={(next) => {
+            const updated: VaultConfig = {
+              ...next,
+              lockedPeerUids: next.lockedPeerUids.includes(pendingLockPeerUid)
+                ? next.lockedPeerUids
+                : [...next.lockedPeerUids, pendingLockPeerUid],
+            };
+            handleUpdateVault(updated);
+            setPendingLockPeerUid(null);
+            showToast('Vault PIN saved & chat locked!');
+          }}
+          onClose={() => setPendingLockPeerUid(null)}
+        />
+      )}
+
+      {vaultLocked && vaultConfig.enabled && (
+        <VaultLockScreen
+          pinHash={vaultConfig.pinHash}
+          decoyHash={vaultConfig.decoyHash}
+          onUnlock={(isDecoy) => {
+            setDecoyMode(isDecoy);
+            setVaultLocked(false);
+            if (isDecoy) setSelectedPeerUid(null);
+          }}
+        />
+      )}
+
+      {unlockTargetPeerUid && !vaultLocked && (
+        <VaultLockScreen
+          title="Locked Chat"
+          subtitle="Enter your Vault PIN to open this private chat"
+          pinHash={vaultConfig.pinHash}
+          allowCancel
+          onCancel={() => setUnlockTargetPeerUid(null)}
+          onUnlock={() => {
+            const target = unlockTargetPeerUid;
+            setUnlockTargetPeerUid(null);
+            setSelectedGroupId(null);
+            setSelectedPeerUid(target);
+          }}
+        />
+      )}
+
+      <EmojiRainOverlay effect={rainEffect} onDone={() => setRainEffect(null)} />
 
       <AnimatePresence>
         {showPlayStoreKit && (

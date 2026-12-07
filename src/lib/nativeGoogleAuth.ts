@@ -10,6 +10,9 @@ interface NativeAuthBridgeApi {
   isAvailable?: () => boolean;
   startGoogleSignIn?: (firebaseConfigJson: string) => void;
   signOutGoogle?: (firebaseConfigJson: string) => void;
+  setSecureScreen?: (enabled: boolean) => void;
+  requestNotificationPermission?: () => void;
+  showNotification?: (title: string, body: string) => void;
 }
 
 interface NativeGoogleAuthPayload {
@@ -120,3 +123,37 @@ export function signOutNativeGoogle(firebaseConfig: Record<string, unknown>): vo
     // ignore
   }
 }
+
+export function setNativeSecureScreen(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.CZNativeAuth?.setSecureScreen?.(enabled);
+  } catch {
+    // ignore
+  }
+}
+
+export function requestNativeNotificationPermission(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.CZNativeAuth?.requestNotificationPermission?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function showNativeNotification(title: string, body: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.CZNativeAuth?.showNotification) {
+      window.CZNativeAuth.showNotification(title, body);
+      return;
+    }
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body, icon: '/icon-192.png' });
+    }
+  } catch {
+    // ignore
+  }
+}
+

@@ -8,11 +8,13 @@ import {
   ShieldCheck,
   Video,
   VideoOff,
+  Volume2,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { formatDuration } from '../lib/api';
 import type { ActiveCallState } from '../types';
 import { Avatar } from './Avatar';
+import { SoundboardTray } from './ChatFunTools';
 
 interface CallOverlayProps {
   call: ActiveCallState;
@@ -42,6 +44,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onSwitchCamera,
 }) => {
   const [elapsed, setElapsed] = useState(0);
+  const [showSoundboard, setShowSoundboard] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -210,6 +213,15 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         </motion.div>
       )}
 
+      {/* Call Soundboard Drawer */}
+      {showSoundboard && call.phase === 'connected' && (
+        <div className="relative z-20 mx-auto w-full max-w-md px-4 mb-2">
+          <div className="rounded-2xl overflow-hidden border border-[#D4AF37]/30 shadow-2xl">
+            <SoundboardTray onSelectSound={() => {}} />
+          </div>
+        </div>
+      )}
+
       {/* Bottom Controls */}
       <div className="relative z-10 pb-8 sm:pb-10 px-4 sm:px-6 flex items-center justify-center gap-6">
         {call.direction === 'incoming' && call.phase === 'ringing' ? (
@@ -251,6 +263,22 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             >
               {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
             </button>
+
+            {call.phase === 'connected' && (
+              <button
+                type="button"
+                onClick={() => setShowSoundboard((s) => !s)}
+                aria-label="Fun soundboard"
+                title="Fun Soundboard"
+                className={`min-h-[48px] min-w-[48px] rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  showSoundboard
+                    ? 'bg-[#D4AF37] text-[#09090B]'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+              >
+                <Volume2 className="w-5 h-5" />
+              </button>
+            )}
 
             {call.callType === 'video' && (
               <>

@@ -14,8 +14,15 @@ declare global {
 
 function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    __czAppInstalled?: boolean;
+    CZNativeAuth?: { isAvailable?: () => boolean };
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
   return (
-    Boolean(window.__czAppInstalled) ||
+    Boolean(win.__czAppInstalled) ||
+    Boolean(win.CZNativeAuth?.isAvailable?.()) ||
+    Boolean(win.Capacitor?.isNativePlatform?.()) ||
     window.matchMedia('(display-mode: standalone)').matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
     document.referrer.startsWith('android-app://')

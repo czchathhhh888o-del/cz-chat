@@ -1,9 +1,25 @@
+export type ChatMessageType =
+  | 'text'
+  | 'image'
+  | 'audio'
+  | 'view_once'
+  | 'doodle'
+  | 'poll'
+  | 'game'
+  | 'nudge'
+  | 'sound'
+  | 'walkie'
+  | 'system';
+
+export type VoiceEffectType = 'normal' | 'deep' | 'robot' | 'chipmunk' | 'echo';
+
 export interface SelfUser {
   authUid: string;
   uid: string;
   email: string;
   displayName: string;
   about: string;
+  mood?: string;
   avatarColor: string;
   avatarUrl: string;
   lastSeen: number;
@@ -15,10 +31,13 @@ export interface PublicUser {
   uid: string;
   displayName: string;
   about: string;
+  mood?: string;
   avatarColor: string;
   avatarUrl: string;
   lastSeen: number;
   isOnline?: boolean;
+  isBurner?: boolean;
+  expiresAt?: number;
 }
 
 export interface ChatSummary {
@@ -31,12 +50,17 @@ export interface ChatSummary {
   muted: boolean;
   archived: boolean;
   clearedAt: number;
+  clearedBothAt: number;
+  disappearSec: number;
+  vanishMode: boolean;
+  streakCount: number;
+  streakDay: string;
   isPeerTyping: boolean;
   unreadCount: number;
   lastMessage: {
     id: string;
     senderUid: string;
-    type: 'text' | 'image' | 'audio' | 'system' | 'none';
+    type: ChatMessageType | 'none';
     content: string;
     status: 'sent' | 'delivered' | 'read';
     deletedForEveryone: boolean;
@@ -52,9 +76,11 @@ export interface ChatMessage {
   receiverAuthUid: string;
   senderUid: string;
   receiverUid: string;
-  type: 'text' | 'image' | 'audio' | 'system';
+  type: ChatMessageType;
   content: string;
   mediaData: string;
+  meta?: string;
+  expiresAt?: number;
   replyToId: string;
   reactions: Record<string, string>;
   status: 'sent' | 'delivered' | 'read';
@@ -86,7 +112,7 @@ export interface StatusItem {
   authorName: string;
   authorAvatarColor: string;
   authorAvatarUrl: string;
-  type: 'text' | 'image';
+  type: 'text' | 'image' | 'audio';
   content: string;
   bgColor: string;
   mediaData: string;
@@ -125,5 +151,64 @@ export interface ActiveCallState {
   signalingReady?: boolean;
 }
 
+export interface GroupChat {
+  id: string;
+  name: string;
+  description: string;
+  avatarColor: string;
+  adminUid: string;
+  memberUids: string[];
+  memberCzUids: string[];
+  lastMessageText: string;
+  lastMessageSenderName: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderUid: string;
+  senderCzUid: string;
+  senderName: string;
+  type: 'text' | 'image' | 'audio' | 'doodle' | 'poll' | 'sound';
+  content: string;
+  mediaData: string;
+  createdAt: number;
+}
+
+export interface ScheduledMessageItem {
+  id: string;
+  peerAuthUid: string;
+  peerName: string;
+  content: string;
+  sendAt: number;
+}
+
+export interface BurnerUidItem {
+  czUid: string;
+  label: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export type MainTab = 'chats' | 'updates' | 'friends' | 'calls';
 export type ChatWallpaper = 'doodle' | 'emerald' | 'slate' | 'sand';
+
+export type ChatHubTool =
+  | 'open_chat'
+  | 'doodle'
+  | 'poll'
+  | 'games'
+  | 'nudge'
+  | 'soundboard'
+  | 'view_once'
+  | 'schedule'
+  | 'translate'
+  | 'voice_fx'
+  | 'walkie'
+  | 'disappear'
+  | 'vanish'
+  | 'clear_both'
+  | 'lock_chat';
+

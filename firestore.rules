@@ -90,7 +90,8 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
           'czUid', 'ownerUid', 'displayName', 'about', 'avatarColor',
-          'avatarUrl', 'isOnline', 'lastSeen', 'createdAt', 'updatedAt'
+          'avatarUrl', 'isOnline', 'lastSeen', 'mood', 'isBurner', 'expiresAt',
+          'createdAt', 'updatedAt'
         ])
         && isValidCzUid(data.czUid)
         && isValidId(data.ownerUid)
@@ -104,6 +105,9 @@ service cloud.firestore {
         && data.avatarUrl.size() <= 450000
         && data.isOnline is bool
         && data.lastSeen is timestamp
+        && (!('mood' in data) || (data.mood is string && data.mood.size() <= 60))
+        && (!('isBurner' in data) || data.isBurner is bool)
+        && (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -151,7 +155,8 @@ service cloud.firestore {
           'id', 'userA', 'userB', 'userACzUid', 'userBCzUid',
           'typingA', 'typingB', 'lastMessageId', 'lastMessageText',
           'lastMessageType', 'lastMessageSenderUid', 'lastMessageStatus',
-          'lastMessageDeleted', 'createdAt', 'updatedAt'
+          'lastMessageDeleted', 'disappearSec', 'vanishMode', 'clearedBothAt',
+          'streakCount', 'streakDay', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.userA)
@@ -164,11 +169,19 @@ service cloud.firestore {
         && data.lastMessageId.size() <= 128
         && data.lastMessageText is string
         && data.lastMessageText.size() <= 4000
-        && data.lastMessageType in ['none', 'text', 'image', 'audio']
+        && data.lastMessageType in [
+          'none', 'text', 'image', 'audio', 'view_once',
+          'doodle', 'poll', 'game', 'nudge', 'sound', 'walkie'
+        ]
         && data.lastMessageSenderUid is string
         && data.lastMessageSenderUid.size() <= 128
         && data.lastMessageStatus in ['sent', 'delivered', 'read']
         && data.lastMessageDeleted is bool
+        && (!('disappearSec' in data) || (data.disappearSec is number && data.disappearSec >= 0 && data.disappearSec <= 604800))
+        && (!('vanishMode' in data) || data.vanishMode is bool)
+        && (!('clearedBothAt' in data) || (data.clearedBothAt is number && data.clearedBothAt >= 0))
+        && (!('streakCount' in data) || (data.streakCount is number && data.streakCount >= 0))
+        && (!('streakDay' in data) || (data.streakDay is string && data.streakDay.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -184,14 +197,17 @@ service cloud.firestore {
           'id', 'senderUid', 'receiverUid', 'senderCzUid', 'receiverCzUid',
           'type', 'content', 'mediaData', 'replyToId', 'reactions',
           'status', 'deletedForEveryone', 'deletedForUids', 'starredByUids',
-          'createdAt', 'updatedAt'
+          'meta', 'expiresAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.senderUid)
         && isValidId(data.receiverUid)
         && isValidCzUid(data.senderCzUid)
         && isValidCzUid(data.receiverCzUid)
-        && data.type in ['text', 'image', 'audio']
+        && data.type in [
+          'text', 'image', 'audio', 'view_once',
+          'doodle', 'poll', 'game', 'nudge', 'sound', 'walkie'
+        ]
         && data.content is string
         && data.content.size() <= 4000
         && data.mediaData is string
@@ -208,6 +224,8 @@ service cloud.firestore {
         && data.starredByUids is list
         && data.starredByUids.size() <= 2
         && (data.starredByUids.size() == 0 || data.starredByUids[0] is string)
+        && (!('meta' in data) || (data.meta is string && data.meta.size() <= 16000))
+        && (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -250,7 +268,7 @@ service cloud.firestore {
         && isValidHexColor(data.authorAvatarColor)
         && data.authorAvatarUrl is string
         && data.authorAvatarUrl.size() <= 450000
-        && data.type in ['text', 'image']
+        && data.type in ['text', 'image', 'audio']
         && data.content is string
         && data.content.size() <= 500
         && isValidHexColor(data.bgColor)
@@ -261,6 +279,65 @@ service cloud.firestore {
         && (data.viewedByUids.size() == 0 || data.viewedByUids[0] is string)
         && data.createdAt is timestamp
         && data.expiresAt is number
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupChat(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'description', 'avatarColor', 'adminUid',
+        'memberUids', 'memberCzUids', 'lastMessageText', 'lastMessageSenderName',
+        'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'avatarColor', 'adminUid',
+          'memberUids', 'memberCzUids', 'lastMessageText', 'lastMessageSenderName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 50
+        && data.description is string
+        && data.description.size() <= 160
+        && isValidHexColor(data.avatarColor)
+        && isValidId(data.adminUid)
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 25
+        && data.memberUids[0] is string
+        && data.memberCzUids is list
+        && data.memberCzUids.size() >= 1
+        && data.memberCzUids.size() <= 25
+        && data.memberCzUids[0] is string
+        && data.lastMessageText is string
+        && data.lastMessageText.size() <= 4000
+        && data.lastMessageSenderName is string
+        && data.lastMessageSenderName.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll([
+        'id', 'senderUid', 'senderCzUid', 'senderName',
+        'type', 'content', 'mediaData', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id', 'senderUid', 'senderCzUid', 'senderName',
+          'type', 'content', 'mediaData', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && isValidCzUid(data.senderCzUid)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 40
+        && data.type in ['text', 'image', 'audio', 'doodle', 'poll', 'sound']
+        && data.content is string
+        && data.content.size() <= 4000
+        && data.mediaData is string
+        && data.mediaData.size() <= 700000
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -387,7 +464,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().lastSeen == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'about', 'avatarColor', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
+          'displayName', 'about', 'avatarColor', 'avatarUrl', 'mood', 'isOnline', 'lastSeen', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isValidCzUid(czUid) && existing().ownerUid == request.auth.uid;
     }
@@ -530,13 +607,15 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['typingB', 'updatedAt'])
           )
           ||
-          // Action: Update latest message summary/status
+          // Action: Update latest message summary, disappearing timer, vanish mode, streak, or clear-for-both
           (
             isFriendsPair(existing().userA, existing().userB)
             && !isBlockedPair(existing().userA, existing().userB)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'lastMessageId', 'lastMessageText', 'lastMessageType',
-              'lastMessageSenderUid', 'lastMessageStatus', 'lastMessageDeleted', 'updatedAt'
+              'lastMessageSenderUid', 'lastMessageStatus', 'lastMessageDeleted',
+              'disappearSec', 'vanishMode', 'clearedBothAt', 'streakCount', 'streakDay',
+              'updatedAt'
             ])
           )
         );
@@ -612,6 +691,24 @@ service cloud.firestore {
               existing().receiverUid == request.auth.uid
               && incoming().status in ['delivered', 'read']
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+            ||
+            // Action: Receiver opens a view-once photo (permanently wipes mediaData)
+            (
+              existing().type == 'view_once'
+              && existing().receiverUid == request.auth.uid
+              && incoming().content == 'Opened'
+              && incoming().mediaData == ''
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'content', 'mediaData', 'updatedAt'
+              ])
+            )
+            ||
+            // Action: Interactive Poll vote or In-Chat Mini-Game move
+            (
+              existing().type in ['poll', 'game']
+              && existing().deletedForEveryone == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['mediaData', 'updatedAt'])
             )
             ||
             // Action: Sender deletes for everyone
@@ -753,6 +850,91 @@ service cloud.firestore {
           )
         );
       allow delete: if false;
+    }
+
+    // 9. Private UID-only friend groups (Master Gate pattern)
+    match /groups/{groupId} {
+      allow get: if isVerifiedUser()
+        && isValidId(groupId)
+        && (
+          resource == null
+            ? true
+            : (request.auth.uid in existing().memberUids)
+        );
+      allow list: if isVerifiedUser() && (request.auth.uid in existing().memberUids);
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroupChat(incoming())
+        && incoming().id == groupId
+        && incoming().adminUid == request.auth.uid
+        && (request.auth.uid in incoming().memberUids)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroupChat(incoming())
+        && (request.auth.uid in existing().memberUids)
+        && incoming().id == existing().id
+        && incoming().adminUid == existing().adminUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().adminUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'avatarColor', 'memberUids', 'memberCzUids',
+              'lastMessageText', 'lastMessageSenderName', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageSenderName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(groupId) && existing().adminUid == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && (request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids);
+        allow list: if isVerifiedUser()
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && (request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids);
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && isValidGroupMessage(incoming())
+          && incoming().id == messageId
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && (request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids);
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && isValidGroupMessage(incoming())
+          && existing().type == 'poll'
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && (request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids)
+          && incoming().id == existing().id
+          && incoming().senderUid == existing().senderUid
+          && incoming().senderCzUid == existing().senderCzUid
+          && incoming().senderName == existing().senderName
+          && incoming().type == existing().type
+          && incoming().content == existing().content
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['mediaData', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(messageId)
+          && existing().senderUid == request.auth.uid;
+      }
     }
   }
 }

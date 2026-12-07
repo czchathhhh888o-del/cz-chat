@@ -1,32 +1,41 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   Camera,
   Check,
   Copy,
+  EyeOff,
   FileText,
+  Lock,
   LogOut,
   Moon,
   Palette,
   Rocket,
   Share2,
+  ShieldAlert,
   ShieldBan,
   ShieldCheck,
+  SmilePlus,
   Sun,
   Trash2,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { compressImageFile } from '../lib/api';
+import { useBackHandler } from '../lib/backHandler';
 import { unblockUser, updateMyProfile } from '../lib/czStore';
 import type { BlockedUserItem, ChatWallpaper, SelfUser } from '../types';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PinSetupModal, type VaultConfig } from './VaultLockScreen';
 
 interface SettingsDrawerProps {
   selfUser: SelfUser;
   blockedUsers: BlockedUserItem[];
   darkMode: boolean;
   wallpaper: ChatWallpaper;
+  vaultConfig: VaultConfig;
+  onUpdateVault: (next: VaultConfig) => void;
   onToggleDarkMode: () => void;
   onChangeWallpaper: (w: ChatWallpaper) => void;
   onProfileUpdated: (user: SelfUser) => void;
@@ -51,11 +60,23 @@ const ABOUT_PRESETS = [
   'At work',
 ];
 
+const MOOD_PRESETS = [
+  '',
+  '🎧 Music',
+  '☕ Chai Time',
+  '🎮 Gaming',
+  '💼 Busy',
+  '✈️ Traveling',
+  '🔥 Hyped',
+];
+
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   selfUser,
   blockedUsers,
   darkMode,
   wallpaper,
+  vaultConfig,
+  onUpdateVault,
   onToggleDarkMode,
   onChangeWallpaper,
   onProfileUpdated,
@@ -67,11 +88,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 }) => {
   const [displayName, setDisplayName] = useState(selfUser.displayName);
   const [about, setAbout] = useState(selfUser.about);
+  const [mood, setMood] = useState(selfUser.mood || '');
   const [avatarUrl, setAvatarUrl] = useState(selfUser.avatarUrl);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  const [showPinSetup, setShowPinSetup] = useState(false);
+
+  useBackHandler(true, onClose);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -98,6 +123,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       const updated = await updateMyProfile(selfUser, {
         displayName: displayName.trim(),
         about: about.trim(),
+        mood: mood.trim(),
         avatarUrl,
       });
       onProfileUpdated(updated);
@@ -258,6 +284,29 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
 
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-[#57534E] dark:text-[#A1A1AA] mb-1.5">
+                <SmilePlus className="w-3.5 h-3.5 text-[#9A6F07] dark:text-[#E5C158]" />
+                Mood Bubble (Friends see this)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {MOOD_PRESETS.map((m) => (
+                  <button
+                    key={m || 'none'}
+                    type="button"
+                    onClick={() => setMood(m)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      mood === m
+                        ? 'bg-[#D4AF37] text-[#09090B]'
+                        : 'bg-[#F4F2EC] dark:bg-[#17171D] text-[#57534E] dark:text-[#A1A1AA]'
+                    }`}
+                  >
+                    {m || 'Clear Mood'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {error && <p className="text-xs text-red-600">{error}</p>}
 
             <motion.button
@@ -269,6 +318,142 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               {saving ? 'Saving...' : savedToast ? 'Profile Saved' : 'Save Profile'}
             </motion.button>
           </form>
+
+          {/* Privacy & Security Vault Suite */}
+          <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800 space-y-3">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#9A6F07] dark:text-[#E5C158]">
+              Privacy &amp; Security Vault
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setShowPinSetup(true)}
+              className="w-full p-3 rounded-xl bg-[#FAF8F2] dark:bg-[#17171D] border border-neutral-200 dark:border-[#2A261C] flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-[#9A6F07] dark:text-[#E5C158]" />
+                <div>
+                  <p className="text-xs font-bold text-[#0B0B0E] dark:text-[#FAFAFA]">
+                    App &amp; Secret Chat PIN + Decoy PIN
+                  </p>
+                  <p className="text-[11px] text-[#57534E] dark:text-[#A1A1AA]">
+                    {vaultConfig.enabled
+                      ? 'Active · Protects app & locked chats'
+                      : 'Tap to set 4-digit PIN & decoy PIN'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                  vaultConfig.enabled
+                    ? 'bg-[#D4AF37] text-[#09090B]'
+                    : 'bg-neutral-200 dark:bg-neutral-800 text-[#57534E] dark:text-[#A1A1AA]'
+                }`}
+              >
+                {vaultConfig.enabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#FAF8F2] dark:bg-[#17171D] border border-neutral-200 dark:border-[#2A261C]">
+              <div className="flex items-center gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-[#9A6F07] dark:text-[#E5C158]" />
+                <div>
+                  <p className="text-xs font-bold text-[#0B0B0E] dark:text-[#FAFAFA]">
+                    Anti-Screenshot Guard
+                  </p>
+                  <p className="text-[11px] text-[#57534E] dark:text-[#A1A1AA]">
+                    Blocks screenshots &amp; screen recording
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={vaultConfig.antiScreenshot}
+                onClick={() =>
+                  onUpdateVault({
+                    ...vaultConfig,
+                    antiScreenshot: !vaultConfig.antiScreenshot,
+                  })
+                }
+                className={`w-12 h-7 rounded-full p-1 transition-colors cursor-pointer flex items-center ${
+                  vaultConfig.antiScreenshot
+                    ? 'bg-[#D4AF37] justify-end'
+                    : 'bg-neutral-300 dark:bg-neutral-700 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#FAF8F2] dark:bg-[#17171D] border border-neutral-200 dark:border-[#2A261C]">
+              <div className="flex items-center gap-2.5">
+                <EyeOff className="w-4 h-4 text-[#9A6F07] dark:text-[#E5C158]" />
+                <div>
+                  <p className="text-xs font-bold text-[#0B0B0E] dark:text-[#FAFAFA]">
+                    Ghost Mode
+                  </p>
+                  <p className="text-[11px] text-[#57534E] dark:text-[#A1A1AA]">
+                    Hide online status, typing &amp; story views
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={vaultConfig.ghostMode}
+                onClick={() =>
+                  onUpdateVault({
+                    ...vaultConfig,
+                    ghostMode: !vaultConfig.ghostMode,
+                  })
+                }
+                className={`w-12 h-7 rounded-full p-1 transition-colors cursor-pointer flex items-center ${
+                  vaultConfig.ghostMode
+                    ? 'bg-[#D4AF37] justify-end'
+                    : 'bg-neutral-300 dark:bg-neutral-700 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#FAF8F2] dark:bg-[#17171D] border border-neutral-200 dark:border-[#2A261C]">
+              <div className="flex items-center gap-2.5">
+                <Bell className="w-4 h-4 text-[#9A6F07] dark:text-[#E5C158]" />
+                <div>
+                  <p className="text-xs font-bold text-[#0B0B0E] dark:text-[#FAFAFA]">
+                    Message &amp; Call Notifications
+                  </p>
+                  <p className="text-[11px] text-[#57534E] dark:text-[#A1A1AA]">
+                    Alert bar notifications for incoming chats
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={vaultConfig.notificationsEnabled}
+                onClick={() => {
+                  const nextVal = !vaultConfig.notificationsEnabled;
+                  if (nextVal && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                    void Notification.requestPermission().catch(() => {});
+                  }
+                  onUpdateVault({
+                    ...vaultConfig,
+                    notificationsEnabled: nextVal,
+                  });
+                }}
+                className={`w-12 h-7 rounded-full p-1 transition-colors cursor-pointer flex items-center ${
+                  vaultConfig.notificationsEnabled
+                    ? 'bg-[#D4AF37] justify-end'
+                    : 'bg-neutral-300 dark:bg-neutral-700 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </button>
+            </div>
+          </div>
 
           {/* Appearance */}
           <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800 space-y-4">
@@ -442,6 +627,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
         </div>
       </motion.div>
+
+      {showPinSetup && (
+        <PinSetupModal
+          vault={vaultConfig}
+          onSave={onUpdateVault}
+          onClose={() => setShowPinSetup(false)}
+        />
+      )}
     </motion.div>
   );
 };

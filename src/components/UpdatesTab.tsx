@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, ImagePlus, Palette, Plus, Send, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Eye, ImagePlus, Mic, Palette, Plus, Send, Square, Trash2, Volume2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { compressImageFile, formatChatTimestamp } from '../lib/api';
+import { compressImageFile, formatChatTimestamp, formatDuration } from '../lib/api';
+import { useBackHandler } from '../lib/backHandler';
 import {
   deleteStatusById,
   markStatusViewed,
@@ -13,6 +14,7 @@ import { Avatar } from './Avatar';
 interface UpdatesTabProps {
   selfUser: SelfUser;
   statuses: StatusItem[];
+  ghostMode?: boolean;
   onRefresh: () => void;
 }
 
@@ -38,9 +40,10 @@ const STATUS_GRADIENTS: Record<string, string> = {
 export const UpdatesTab: React.FC<UpdatesTabProps> = ({
   selfUser,
   statuses,
+  ghostMode = false,
   onRefresh,
 }) => {
-  const [composerMode, setComposerMode] = useState<'none' | 'text' | 'image'>('none');
+  const [composerMode, setComposerMode] = useState<'none' | 'text' | 'image' | 'audio'>('none');
   const [textContent, setTextContent] = useState('');
   const [photoPreview, setPhotoPreview] = useState('');
   const [photoCaption, setPhotoCaption] = useState('');
@@ -49,6 +52,27 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
   const [viewingGroup, setViewingGroup] = useState<StatusItem[] | null>(null);
   const [viewIndex, setViewIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [voiceSec, setVoiceSec] = useState(0);
+  const [voiceDataUrl, setVoiceDataUrl] = useState('');
+  const [voiceCaption, setVoiceCaption] = useState('');
+  const voiceRecRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
+
+  useBackHandler(composerMode !== 'none', () => {
+    setComposerMode('none');
+    setPhotoPreview('');
+    setPhotoCaption('');
+    setVoiceDataUrl('');
+    setVoiceCaption('');
+  });
+
+  useBackHandler(Boolean(viewingGroup), () => {
+    setViewingGroup(null);
+    setViewIndex(0);
+    setPaused(false);
+  });
 
   const myStatuses = statuses.filter((s) => s.authorAuthUid === selfUser.authUid);
   const friendStatuses = statuses.filter(
@@ -68,7 +92,7 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
     if (!viewingGroup || paused) return;
     const current = viewingGroup[viewIndex];
     if (!current) return;
-    if (!current.viewedByMe && current.authorAuthUid !== selfUser.authUid) {
+    if (!ghostMode && !current.viewedByMe && current.authorAuthUid !== selfUser.authUid) {
       void markStatusViewed(selfUser.authUid, current).then(() => onRefresh());
     }
     const timer = setTimeout(() => {
@@ -78,9 +102,9 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
         setViewingGroup(null);
         setViewIndex(0);
       }
-    }, 5500);
+    }, current.type === 'audio' ? 9500 : 5500);
     return () => clearTimeout(timer);
-  }, [viewingGroup, viewIndex, paused, selfUser.authUid, onRefresh]);
+  }, [viewingGroup, viewIndex, paused, ghostMode, selfUser.authUid, onRefresh]);
 
   const handlePostText = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,6 +164,67 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
     await deleteStatusById(id);
     setViewingGroup(null);
     onRefresh();
+  };
+
+  const toggleRecordVoiceStatus = async () => {
+    if (recordingVoice && voiceRecRef.current) {
+      voiceRecRef.current.stop();
+      setRecordingVoice(false);
+      if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(voiceChunksRef.current, {
+          type: rec.mimeType || 'audio/webm',
+        });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const url = String(reader.result || '');
+          if (url.startsWith('data:audio/') && url.length <= 685_000) {
+            setVoiceDataUrl(url);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      voiceRecRef.current = rec;
+      rec.start();
+      setVoiceSec(0);
+      setVoiceDataUrl('');
+      setRecordingVoice(true);
+      voiceTimerRef.current = window.setInterval(() => {
+        setVoiceSec((s) => s + 1);
+      }, 1000);
+    } catch {
+      // mic permission denied
+    }
+  };
+
+  const handlePostVoiceStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voiceDataUrl) return;
+    setPosting(true);
+    try {
+      await postNewStatus(selfUser, {
+        type: 'audio',
+        mediaData: voiceDataUrl,
+        content: voiceCaption.trim() || `Voice status (${formatDuration(voiceSec)})`,
+        bgColor,
+      });
+      setVoiceDataUrl('');
+      setVoiceCaption('');
+      setComposerMode('none');
+      onRefresh();
+    } finally {
+      setPosting(false);
+    }
   };
 
   const goPrevStory = () => {
@@ -204,6 +289,16 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              onClick={() => setComposerMode('audio')}
+              title="Voice status"
+              aria-label="Voice status"
+              className="min-h-[44px] min-w-[44px] rounded-full bg-neutral-200/80 dark:bg-[#17171D] hover:bg-neutral-200 dark:hover:bg-[#232018] text-[#9A6F07] dark:text-[#E5C158] flex items-center justify-center cursor-pointer"
+            >
+              <Mic className="w-4 h-4" />
+            </motion.button>
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}
@@ -283,6 +378,7 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
       <AnimatePresence>
         {composerMode === 'text' && (
           <motion.div
+            data-no-tab-swipe="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -341,6 +437,7 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
       <AnimatePresence>
         {composerMode === 'image' && photoPreview && (
           <motion.div
+            data-no-tab-swipe="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -395,17 +492,98 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
         )}
       </AnimatePresence>
 
+      {/* Voice Status Composer Modal */}
+      <AnimatePresence>
+        {composerMode === 'audio' && (
+          <motion.div
+            data-no-tab-swipe="true"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex flex-col justify-between p-6 text-white"
+            style={{ background: STATUS_GRADIENTS[bgColor] || '#0A0A0C' }}
+          >
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setComposerMode('none');
+                  setVoiceDataUrl('');
+                }}
+                className="min-h-[44px] min-w-[44px] rounded-full bg-black/30 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <span className="text-sm font-bold">24h Voice Status</span>
+              <div className="w-11" />
+            </div>
+
+            <form
+              onSubmit={handlePostVoiceStatus}
+              className="max-w-md w-full mx-auto flex flex-col items-center gap-5"
+            >
+              <button
+                type="button"
+                onClick={() => void toggleRecordVoiceStatus()}
+                className={`w-24 h-24 rounded-full flex items-center justify-center shadow-2xl cursor-pointer transition-transform active:scale-95 ${
+                  recordingVoice
+                    ? 'bg-red-600 text-white animate-pulse'
+                    : 'bg-[#D4AF37] text-[#09090B]'
+                }`}
+              >
+                {recordingVoice ? (
+                  <Square className="w-8 h-8 fill-current" />
+                ) : (
+                  <Mic className="w-9 h-9" />
+                )}
+              </button>
+
+              <p className="text-sm font-mono-uid font-bold">
+                {recordingVoice
+                  ? `Recording ${formatDuration(voiceSec)} · Tap to stop`
+                  : voiceDataUrl
+                  ? `Recorded (${formatDuration(voiceSec)})`
+                  : 'Tap mic to record a voice status'}
+              </p>
+
+              {voiceDataUrl && (
+                <audio controls src={voiceDataUrl} className="w-full" />
+              )}
+
+              <input
+                type="text"
+                maxLength={120}
+                placeholder="Caption (optional)..."
+                value={voiceCaption}
+                onChange={(e) => setVoiceCaption(e.target.value)}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-black/30 border border-white/20 text-sm text-white placeholder:text-white/60 focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={posting || !voiceDataUrl}
+                className="w-full min-h-[46px] rounded-xl bg-[#D4AF37] text-[#09090B] text-sm font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {posting ? 'Posting...' : 'Post Voice Status'}
+              </button>
+            </form>
+            <div />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Story Viewer */}
       <AnimatePresence>
         {activeStory && (
           <motion.div
+            data-no-tab-swipe="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 bg-black flex flex-col justify-between select-none"
             style={{
               background:
-                activeStory.type === 'text'
+                activeStory.type === 'text' || activeStory.type === 'audio'
                   ? STATUS_GRADIENTS[activeStory.bgColor] || activeStory.bgColor
                   : '#000000',
             }}
@@ -516,6 +694,18 @@ export const UpdatesTab: React.FC<UpdatesTabProps> = ({
                     <p className="px-4 py-2 rounded-xl bg-black/60 text-white text-sm text-center max-w-md">
                       {activeStory.content}
                     </p>
+                  )}
+                </div>
+              ) : activeStory.type === 'audio' ? (
+                <div className="relative z-20 flex flex-col items-center gap-4 max-w-sm w-full bg-black/35 backdrop-blur-md p-6 rounded-3xl border border-[#D4AF37]/30">
+                  <div className="w-16 h-16 rounded-full bg-[#D4AF37] text-[#09090B] flex items-center justify-center shadow-lg">
+                    <Volume2 className="w-8 h-8" />
+                  </div>
+                  <p className="text-base font-bold text-white text-center">
+                    {activeStory.content || 'Voice Status'}
+                  </p>
+                  {activeStory.mediaData && (
+                    <audio controls autoPlay src={activeStory.mediaData} className="w-full" />
                   )}
                 </div>
               ) : (
