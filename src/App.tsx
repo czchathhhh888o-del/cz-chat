@@ -63,6 +63,7 @@ import {
 import {
   isNativeAndroidAuthAvailable,
   reauthenticateWithNativeGoogle,
+  signOutNativeGoogle,
 } from './lib/nativeGoogleAuth';
 import { formatChatTimestamp } from './lib/api';
 import {
@@ -295,12 +296,17 @@ export default function App() {
     }
   };
 
-  const readCachedSelfUser = (uid: string): SelfUser | null => {
+  const readCachedSelfUser = (uid: string, email?: string | null): SelfUser | null => {
     try {
       const raw = localStorage.getItem(`cz_self_cache_${uid}`);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as SelfUser;
-      if (parsed?.authUid === uid && parsed?.uid) {
+      const normalizedEmail = (email || '').trim().toLowerCase();
+      if (
+        parsed?.authUid === uid &&
+        parsed?.uid &&
+        (!normalizedEmail || parsed.email?.toLowerCase() === normalizedEmail)
+      ) {
         return parsed;
       }
     } catch {
@@ -353,7 +359,7 @@ export default function App() {
       return;
     }
 
-    const cached = readCachedSelfUser(fbUser.uid);
+    const cached = readCachedSelfUser(fbUser.uid, fbUser.email);
     if (cached) {
       setAuthError('');
       setSelfUser(cached);
@@ -1731,13 +1737,9 @@ export default function App() {
     setShowSettings(false);
     setSelfUser(null);
     if (prevUser) {
-      try {
-        localStorage.removeItem(`cz_self_cache_${prevUser.authUid}`);
-      } catch {
-        // ignore
-      }
-      await setPresence(prevUser, false);
+      void setPresence(prevUser, false);
     }
+    signOutNativeGoogle(firebaseConfig);
     if (firebaseAuth) {
       await signOut(firebaseAuth);
     }

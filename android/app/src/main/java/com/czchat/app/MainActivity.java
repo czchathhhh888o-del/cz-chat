@@ -108,6 +108,25 @@ public class MainActivity extends BridgeActivity {
         public void startGoogleSignIn(final String firebaseConfigJson) {
             mainHandler.post(() -> beginGoogleSignIn(firebaseConfigJson));
         }
+
+        @JavascriptInterface
+        public void signOutGoogle(final String firebaseConfigJson) {
+            mainHandler.post(() -> performNativeGoogleSignOut(firebaseConfigJson));
+        }
+    }
+
+    private void performNativeGoogleSignOut(final String firebaseConfigJson) {
+        try {
+            JSONObject cfg = new JSONObject(firebaseConfigJson != null ? firebaseConfigJson : "{}");
+            String webClientId = cfg.optString("oAuthClientId", "").trim();
+            GoogleSignInOptions.Builder builder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail();
+            if (!webClientId.isEmpty()) {
+                builder.requestIdToken(webClientId);
+            }
+            GoogleSignIn.getClient(MainActivity.this, builder.build()).signOut();
+        } catch (Exception ignored) {
+        }
     }
 
     private void beginGoogleSignIn(final String firebaseConfigJson) {
@@ -125,14 +144,7 @@ public class MainActivity extends BridgeActivity {
                     .requestEmail()
                     .build();
                 GoogleSignInClient client = GoogleSignIn.getClient(MainActivity.this, gso);
-                client.signOut().addOnCompleteListener(task -> {
-                    try {
-                        startActivityForResult(client.getSignInIntent(), RC_GOOGLE_SIGN_IN);
-                    } catch (Exception ex) {
-                        nativeSheetActive = false;
-                        launchLoopbackGoogleSignIn(pendingFirebaseConfigJson);
-                    }
-                });
+                startActivityForResult(client.getSignInIntent(), RC_GOOGLE_SIGN_IN);
                 return;
             }
         } catch (Exception ignored) {
@@ -238,6 +250,19 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void bringAppToForegroundAfterAuth() {
+        mainHandler.post(() -> {
+            try {
+                Intent back = new Intent(MainActivity.this, MainActivity.class);
+                back.setAction(Intent.ACTION_VIEW);
+                back.setData(Uri.parse("czchat://auth?status=ok"));
+                back.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(back);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void runAuthHttpServer(final ServerSocket server, final String htmlPage) {
         while (!server.isClosed()) {
             try {
@@ -317,6 +342,7 @@ public class MainActivity extends BridgeActivity {
                 authCompleted = true;
                 authInProgress = false;
                 deliverAuthToWebView(bodyText.isEmpty() ? "{\"error\":\"Empty auth response.\"}" : bodyText);
+                bringAppToForegroundAfterAuth();
                 closeAuthServer();
             } else if ("GET".equals(method) && (reqPath.startsWith("/auth") || "/".equals(reqPath))) {
                 writeHttpResponse(
@@ -357,6 +383,8 @@ public class MainActivity extends BridgeActivity {
             + "  <meta charset=\"utf-8\" />\n"
             + "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n"
             + "  <title>CZ Chat — Google Sign-In</title>\n"
+            + "  <link rel=\"modulepreload\" href=\"https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js\" />\n"
+            + "  <link rel=\"modulepreload\" href=\"https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js\" />\n"
             + "  <style>\n"
             + "    *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}\n"
             + "    body{margin:0;min-height:100vh;background:#070709;color:#fafafa;display:flex;align-items:center;justify-content:center;padding:20px}\n"
@@ -364,7 +392,7 @@ public class MainActivity extends BridgeActivity {
             + "    .badge{display:inline-flex;width:54px;height:54px;border-radius:16px;background:linear-gradient(135deg,#0d0d11,#1b160a);border:1px solid rgba(212,175,55,.55);align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#F3D578;margin-bottom:14px}\n"
             + "    h1{margin:0 0 8px;font-size:20px;font-weight:700}\n"
             + "    p{margin:0 0 20px;font-size:13px;color:#a1a1aa;line-height:1.5}\n"
-            + "    button{width:100%;min-height:52px;border:none;border-radius:16px;background:#D4AF37;color:#09090B;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px}\n"
+            + "    button,.retBtn{width:100%;min-height:52px;border:none;border-radius:16px;background:#D4AF37;color:#09090B;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:none}\n"
             + "    button:disabled{opacity:.6}\n"
             + "    .cancel{display:inline-block;margin-top:16px;font-size:13px;color:#a1a1aa;text-decoration:none}\n"
             + "    .msg{margin-top:16px;padding:12px;border-radius:14px;font-size:12px;line-height:1.45;display:none;text-align:left;word-break:break-word}\n"
@@ -378,9 +406,10 @@ public class MainActivity extends BridgeActivity {
             + "    <h1>Continue with Google</h1>\n"
             + "    <p>Sign in with your Gmail account to restore your CZ UID, friends, and chats.</p>\n"
             + "    <button id=\"btn\" type=\"button\">Continue with Google</button>\n"
+            + "    <a id=\"retBtn\" class=\"retBtn\" href=\"czchat://auth?status=ok\" style=\"display:none\">Open CZ Chat Now →</a>\n"
             + "    <div id=\"err\" class=\"msg err\"></div>\n"
             + "    <div id=\"ok\" class=\"msg ok\"></div>\n"
-            + "    <a class=\"cancel\" href=\"czchat://auth?status=cancelled\">Cancel &amp; return to CZ Chat</a>\n"
+            + "    <a id=\"cancelLink\" class=\"cancel\" href=\"czchat://auth?status=cancelled\">Cancel &amp; return to CZ Chat</a>\n"
             + "  </div>\n"
             + "  <script id=\"cz-cfg\" type=\"application/json\">" + safeJson + "</script>\n"
             + "  <script type=\"module\">\n"
@@ -388,6 +417,8 @@ public class MainActivity extends BridgeActivity {
             + "    import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';\n"
             + "    const cfg = JSON.parse(document.getElementById('cz-cfg').textContent || '{}');\n"
             + "    const btn = document.getElementById('btn');\n"
+            + "    const retBtn = document.getElementById('retBtn');\n"
+            + "    const cancelLink = document.getElementById('cancelLink');\n"
             + "    const errEl = document.getElementById('err');\n"
             + "    const okEl = document.getElementById('ok');\n"
             + "    const showErr = (m) => { errEl.textContent = m; errEl.style.display = 'block'; };\n"
@@ -403,13 +434,16 @@ public class MainActivity extends BridgeActivity {
             + "      if (!idToken && !accessToken) {\n"
             + "        throw new Error('Google did not return a sign-in token. Please try again.');\n"
             + "      }\n"
-            + "      showOk('Signed in! Returning to CZ Chat...');\n"
+            + "      btn.style.display = 'none';\n"
+            + "      retBtn.style.display = 'flex';\n"
+            + "      cancelLink.style.display = 'none';\n"
+            + "      showOk('Signed in! Tap \"Open CZ Chat Now\" if it does not switch back automatically.');\n"
             + "      await fetch('/complete', {\n"
             + "        method: 'POST',\n"
             + "        headers: { 'Content-Type': 'application/json' },\n"
             + "        body: JSON.stringify({ idToken, accessToken })\n"
             + "      });\n"
-            + "      window.location.href = 'czchat://auth?status=ok';\n"
+            + "      window.location.replace('czchat://auth?status=ok');\n"
             + "    }\n"
             + "    getRedirectResult(auth).then((res) => {\n"
             + "      if (res) { btn.disabled = true; return finishAuth(res); }\n"

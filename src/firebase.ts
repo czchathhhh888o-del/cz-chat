@@ -5,7 +5,13 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const isConfigured =
@@ -23,9 +29,21 @@ export const firebaseAuth = app ? getAuth(app) : null;
 if (firebaseAuth) {
   void setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
 }
-export const firestoreDb = app
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : null;
+
+function createFirestoreDb() {
+  if (!app) return null;
+  try {
+    return initializeFirestore(
+      app,
+      { localCache: persistentLocalCache() },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const firestoreDb = createFirestoreDb();
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

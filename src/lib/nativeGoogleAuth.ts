@@ -9,6 +9,7 @@ import {
 interface NativeAuthBridgeApi {
   isAvailable?: () => boolean;
   startGoogleSignIn?: (firebaseConfigJson: string) => void;
+  signOutGoogle?: (firebaseConfigJson: string) => void;
 }
 
 interface NativeGoogleAuthPayload {
@@ -109,4 +110,13 @@ export async function reauthenticateWithNativeGoogle(
     accessToken || null
   );
   return reauthenticateWithCredential(user, credential);
+}
+
+export function signOutNativeGoogle(firebaseConfig: Record<string, unknown>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.CZNativeAuth?.signOutGoogle?.(JSON.stringify(firebaseConfig));
+  } catch {
+    // ignore
+  }
 }
